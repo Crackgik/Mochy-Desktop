@@ -1,6 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
 
 mod alert;
+mod cover_fade;
 mod devices;
 mod integrations;
 mod lyrics;
@@ -19,6 +20,7 @@ mod play_on;
 mod playback;
 mod profiles;
 mod player;
+mod player_square;
 mod queue;
 mod remote;
 pub(crate) mod hangul;

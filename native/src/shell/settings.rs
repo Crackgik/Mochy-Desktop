@@ -5,13 +5,13 @@ use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
     animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality, build_eq_settings,
     canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, pref_bool, pref_f32, pref_str,
-    romanize_enabled, search_matches, set_eq_gains, set_pref, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
+    romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
 };
 use super::transition_picture;
 use super::Shell;
 use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
-use crate::gfx::{BlurQuality, Color, Rect, Scene, TextSystem};
+use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
@@ -969,6 +969,7 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let (r_yt, f_yt) = toggle_row(ui, id("np-yt-vid"), Some("play"), "YouTube video background", yt_vid);
     let canvas_bg = canvas_background_enabled(&shell.settings);
     let (r_cbg, f_cbg) = toggle_row(ui, id("np-canvas-bg"), Some("sparkles"), "Show it behind the player too", canvas_bg);
+    let style = player_style_section(shell, ui, dirty);
     if f_cbg {
         set_pref(&mut shell.settings, &["nowPlaying", "canvasBackground"], json!(!canvas_bg));
         *dirty = true;
@@ -1041,6 +1042,8 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     col()
         .w_full()
         .child(page_title("Now playing"))
+        .child(section_title("Player style"))
+        .child(style)
         .child(section_title("Lyrics"))
         .child(
             card_group()
@@ -1067,6 +1070,78 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .child_if(anim_covers || yt_vid, row_divider)
                 .child_if(anim_covers || yt_vid, || r_cbg),
         )
+}
+
+// edge to edge or square, each card a tiny full player drawn with the playing song's cover
+fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    let square = square_player(&shell.settings);
+    let url = shell.current.as_ref().map(|s| s.thumbnail.clone()).unwrap_or_default();
+    let cover = shell.images.get(&shell.backend, &url, 96.0, 96.0, 2.0);
+    let styles = [("edge", "Edge to edge", false), ("square", "Square", true)];
+    let mut cards = row().w_full().gap(10.0);
+    for (i, (key, label, is_square)) in styles.into_iter().enumerate() {
+        let me = id_at("np-style", i);
+        if ui.clicked(me) && square != is_square {
+            set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(key));
+            *dirty = true;
+        }
+        let picked = square == is_square;
+        let h = hover(ui, me);
+        let lit = ui.flag(crate::ui::sub(me, 3), picked, 0.3);
+        let picture = paint(move |p: &mut Painter<'_>, r: Rect| style_picture(p, r, is_square, cover)).w_full().h(84.0);
+        cards = cards.child(
+            col()
+                .id(me)
+                .grow(1.0)
+                .min_w(0.0)
+                .p(14.0)
+                .gap(10.0)
+                .radius(24.0)
+                .bg(CARD_BG.lerp(Color::hex(0x2a2a2a), h.max(lit * 0.6)))
+                .stroke(1.5, Color::WHITE.with_alpha(0.5 * lit))
+                .child(picture)
+                .child(row().justify_between().align_center().child(text(label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT))),
+        );
+    }
+    cards
+}
+
+// the cover on the left either filling its half and fading into the wash or as a small rounded square, and lyric lines on the right
+fn style_picture(p: &mut Painter<'_>, r: Rect, square: bool, cover: Option<ImageId>) {
+    let wash = Color::hex(0x161616);
+    let empty = Color::hex(0x3a3a3a);
+    p.scene.fill(r, 12.0, wash);
+    let half = r.w * 0.5;
+    if square {
+        let side = (half * 0.6).min(r.h * 0.6);
+        let card = Rect::new(r.x + (half - side) * 0.5, r.y + (r.h - side) * 0.5 - 6.0, side, side);
+        match cover {
+            Some(c) => p.scene.image(c, card, 4.0, 1.0),
+            None => p.scene.fill(card, 4.0, empty),
+        }
+        p.scene.fill(Rect::new(card.x, card.bottom() + 6.0, side, 2.0), 1.0, Color::WHITE.with_alpha(0.35));
+        p.scene.fill(Rect::new(card.x + side * 0.2, card.bottom() + 11.0, side * 0.6, 3.0), 1.5, Color::WHITE.with_alpha(0.6));
+    } else {
+        let left = Rect::new(r.x, r.y, half, r.h);
+        // the middle of the square cover, cropped to the half it fills
+        let a = left.w / left.h.max(1.0);
+        let uv = if a >= 1.0 { [0.0, 0.5 - 0.5 / a, 1.0, 0.5 + 0.5 / a] } else { [0.5 - 0.5 * a, 0.0, 0.5 + 0.5 * a, 1.0] };
+        match cover {
+            Some(c) => p.scene.image_uv(c, left, uv, 12.0, 1.0),
+            None => p.scene.fill(left, 12.0, empty),
+        }
+        let from = left.x + half * 0.5;
+        p.scene.fill(Rect::new(from, r.y, left.right() - from + 1.0, r.h), 0.0, Fill::Linear { from: (from, 0.0), to: (left.right(), 0.0), start: Color::TRANSPARENT, end: wash });
+        p.scene.fill(Rect::new(left.x + 10.0, r.bottom() - 14.0, half * 0.4, 3.0), 1.5, Color::WHITE.with_alpha(0.6));
+    }
+    // the square look's lyrics fade away down the side, the edge to edge ones rest at one strength
+    let alphas = if square { [0.95, 0.45, 0.24, 0.1] } else { [0.95, 0.5, 0.36, 0.36] };
+    let widths = [0.8, 0.95, 0.7, 0.85];
+    let x = r.x + half + 12.0;
+    for (k, alpha) in alphas.into_iter().enumerate() {
+        let w = (r.right() - x - 12.0).max(0.0) * widths[k];
+        p.scene.fill(Rect::new(x, r.y + r.h * 0.24 + k as f32 * 13.0, w, 5.0), 2.5, Color::WHITE.with_alpha(alpha));
+    }
 }
 
 // app behaviour

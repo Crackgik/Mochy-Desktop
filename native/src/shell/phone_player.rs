@@ -1,8 +1,8 @@
 // the iphone's full player, the cover and the song over the warped wash, with lyrics or the queue swapping in above the same seek bar and buttons
 
-use super::player::{clock, mode_pill_button, round_button, WARP_SHADE, WARP_ZOOM};
+use super::player::{self, clock, mode_pill_button, round_button, WARP_SHADE};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
-use super::{lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
+use super::{cover_fade, lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::transport::{play_glyph, skip_glyph};
@@ -50,7 +50,7 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         scene.push_clip(Rect::new(0.0, pull, w, h), (pull * 0.4).min(32.0));
         scene.push_transform(1.0, (0.0, 0.0), (0.0, pull));
     }
-    wash(shell, scene, w, h, time);
+    wash(shell, ui, scene, w, h, time);
 
     let top = shell.insets.top.max(20.0);
     let row_y = h - (shell.insets.bottom - 4.0).max(14.0) - ROW_H;
@@ -115,18 +115,11 @@ fn pull(shell: &mut Shell, ui: &mut Ui) -> f32 {
 }
 
 // the soft cover warped across the screen like the desktop's wash, with a darker foot so the buttons read over any cover
-fn wash(shell: &mut Shell, scene: &mut Scene, w: f32, h: f32, time: f32) {
+fn wash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, w: f32, h: f32, time: f32) {
     let full = Rect::new(0.0, 0.0, w, h);
-    let s = scene.scale();
     let url = shell.current.as_ref().map(|song| song.thumbnail.clone()).unwrap_or_default();
-    match (shell.warp.as_ref(), shell.images.soft(&shell.backend, &url)) {
-        (Some(warp), Some(soft)) => {
-            let t = if shell.settings.animated_backgrounds { time } else { 0.0 };
-            let effect = warp.effect().float2("resolution", w * s, h * s).float("time", t).float("zoom", WARP_ZOOM).image_stretched("image", soft);
-            scene.shader_scaled(full, effect, 0.25);
-        }
-        _ => scene.fill(full, 0.0, Color::hex(0x141414)),
-    }
+    let anim = animations_enabled(&shell.settings);
+    player::wash(shell, ui, scene, w, h, time, &url, anim);
     scene.fill(full, 0.0, Color::BLACK.with_alpha(WARP_SHADE + 0.08));
     let foot = Rect::new(0.0, h * 0.45, w, h * 0.55);
     scene.fill(foot, 0.0, Fill::Linear { from: (0.0, foot.y), to: (0.0, h), start: Color::TRANSPARENT, end: Color::BLACK.with_alpha(0.5) });
@@ -157,15 +150,17 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
 
     let url = shell.current.as_ref().map(|song| song.thumbnail.clone()).unwrap_or_default();
     let song_key = shell.current.as_ref().map(|s| s.id.clone()).unwrap_or_default();
-    let still = shell.images.get(&shell.backend, &url, side, side, scene.scale());
+    let s = scene.scale();
+    let still = cover_fade::cover(ui, id("fpp-cover"), &url, anim, |u| shell.images.get(&shell.backend, u, side, side, s));
     let live = shell.yt_video_image.or(shell.canvas_image);
     let live_fade = ui.flag(sub(id("fpp-canvas-fade"), id(&song_key)), live.is_some(), if anim { 0.45 } else { 0.0 });
     scene.push_opacity(shown);
     scene.soft(rect.translate(0.0, 16.0), 18.0, 36.0, Color::BLACK.with_alpha(0.5));
-    match still {
-        Some(st) if live_fade < 0.999 => scene.image(st, rect, 16.0, 1.0),
-        None if live.is_none() => scene.fill(rect, 16.0, SURFACE),
-        _ => {}
+    if still.gap() > 0.001 && live.is_none() {
+        scene.fill(rect, 16.0, SURFACE);
+    }
+    if live_fade < 0.999 {
+        still.draw(scene, rect, 16.0, 1.0);
     }
     if let Some(cv) = live.filter(|_| live_fade > 0.001) {
         scene.image(cv, rect, 16.0, live_fade);
@@ -249,6 +244,7 @@ fn lyrics_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         romanize: romanize_enabled(&shell.settings),
         animations: animations_enabled(&shell.settings),
         bloom_shader: shell.lyrics_bloom.clone(),
+        edge_fade: false,
     };
     if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
         shell.seek_to_lyric(t);

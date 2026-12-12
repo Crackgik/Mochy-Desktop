@@ -20,6 +20,12 @@ const NEAR: i32 = 2;
 // after someone scrolls the lyrics themselves, they're left alone and kept sharp for this long (IdleRecenterDelayMs)
 const HANDS_OFF: f32 = 3.5;
 
+// with edge fade on, rows fade out over this share of the view at the top and this share at the bottom
+const EDGE_TOP: f32 = 0.32;
+const EDGE_BOTTOM: f32 = 0.46;
+// never quite zero, since a fully clear box isn't laid out and would never learn where it is again
+const EDGE_FLOOR: f32 = 0.002;
+
 // rows below the sung line trail 55ms more per row (up to nine rows)
 const STAGGER_PER_ROW: f32 = 0.055;
 const STAGGER_ROWS: usize = 9;
@@ -40,6 +46,8 @@ pub(crate) struct LyricsLook {
     pub romanize: bool,
     pub animations: bool,
     pub bloom_shader: Option<Rc<RuntimeShader>>,
+    // rows fade out softly toward the view's top and bottom instead of running to its edges
+    pub edge_fade: bool,
 }
 
 // the auto scroll in flight and each row's trail behind it, kept between frames
@@ -255,7 +263,8 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         let pivot_x = pivot_of(side);
         let waiting = if d > 0 { drop } else { 0.0 };
         let interlude = interlude_after(ui, look, &lines, i, now);
-        let resting = |scale: f32, dy: f32| div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, dy).child(plain_line(i, line));
+        let edge = edge_alpha(ui, look, me, d.abs() <= NEAR);
+        let resting = |scale: f32, dy: f32| div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, dy).opacity(edge).child(plain_line(i, line));
         if d < -NEAR {
             before = before.child(resting(PAST_SCALE, lag(i)));
             any_before = true;
@@ -354,7 +363,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         });
         // every line fills the column, so a long line wraps at its edge and a side alignment has room to work
         let content = col().w_full().child(main_body).child_opt(sub_reading).child_opt(backing_el);
-        let mut row = div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, y_shift).opacity(alpha).child(content);
+        let mut row = div().id(me).w_full().scale(scale).pivot(pivot_x, 0.5).offset(0.0, y_shift).opacity(alpha * edge).child(content);
         if blur > 0.05 {
             row = row.layer(Layer::new(Rect::default()).blur(blur));
         }
@@ -365,6 +374,17 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
     }
     let intro = intro_dots(ui, look, &lines, now);
     list.child_opt(intro).child_if(any_before, || before).children(near).child_if(any_after, || after).child(credit(found.provider_name.as_str()))
+}
+
+// how much a row shows where it sat last frame, eased out toward the view's edges, and a row not placed yet waits unless it's near the sung one
+fn edge_alpha(ui: &Ui, look: &LyricsLook, me: Id, near: bool) -> f32 {
+    if !look.edge_fade {
+        return 1.0;
+    }
+    let (Some(view), Some(row)) = (ui.rect(look.view), ui.rect(me)) else { return if near { 1.0 } else { EDGE_FLOOR } };
+    let y = (row.y + row.h * 0.5 - view.y) / view.h.max(1.0);
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    (ease((y / EDGE_TOP).clamp(0.0, 1.0)) * ease(((1.0 - y) / EDGE_BOTTOM).clamp(0.0, 1.0))).max(EDGE_FLOOR)
 }
 
 // each line split once per set of lyrics rather than every frame, and whether the song reads right to left

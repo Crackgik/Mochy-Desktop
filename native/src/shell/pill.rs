@@ -1,25 +1,24 @@
 // the floating player pill with the song, the transport, the modes and the panes, and the progress along its bottom edge
 
-use super::{Metrics, PaneTab, Shell};
+use super::settings_prefs::animations_enabled;
+use super::{cover_fade, Metrics, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{font, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SWITCH_ON, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, icon, id, image, row, text, El, Id, Ui};
+use crate::ui::{col, div, icon, id, row, text, El, Id, Ui};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::widgets::{bounce, hover};
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, main: Rect, m: &Metrics) {
     let (height, button, play) = if m.compact { (42.0, 26.0, 28.0) } else { (46.0, 30.0, 32.0) };
     let song = shell.current.clone();
-    let cover = song.as_ref().and_then(|s| shell.covers(scene.scale()).get(&s.thumbnail, 30.0, 30.0));
+    let (url, scale, anim) = (song.as_ref().map_or("", |s| s.thumbnail.as_str()), scene.scale(), animations_enabled(&shell.settings));
+    let cover = cover_fade::cover(ui, id("pill-cover"), url, anim, |u| shell.images.get(&shell.backend, u, 30.0, 30.0, scale));
     // what an empty pill says
     let (title, artist, title_color) = match &song {
         Some(s) => (s.title.clone(), s.artist_names(), TEXT),
         None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), TEXT_SECONDARY),
     };
-    let art = match cover {
-        Some(c) => image(c).size(30.0, 30.0).radius(9.0),
-        None => row().size(30.0, 30.0).radius(9.0).center().no_shrink().bg(SURFACE).child(icon("music", 15.0, TEXT_SECONDARY)),
-    };
+    let art = cover.stack(30.0, 30.0, 9.0, row().radius(9.0).center().bg(SURFACE).child(icon("music", 15.0, TEXT_SECONDARY)));
     // while the song is still arriving the cover dims and breathes instead of showing a spinner
     let buffering = shell.buffering();
     let breath = ui.flag(id("pill-buffering"), buffering, 0.3);

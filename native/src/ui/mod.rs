@@ -305,6 +305,11 @@ impl Ui {
         self.dt
     }
 
+    // counts frames, so something can tell it wasn't drawn on the one before
+    pub fn frame(&self) -> u64 {
+        self.frame_id
+    }
+
     // something drawn by hand is still moving, so another frame is wanted
     pub fn keep_moving(&mut self) {
         self.moving = true;

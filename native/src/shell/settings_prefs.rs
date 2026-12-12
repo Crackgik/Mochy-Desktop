@@ -113,6 +113,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Autoplay", keywords: "endless radio infinite continue", cat: Category::Playback, sub: None },
     SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix audio lab", cat: Category::AudioLab, sub: Some("transition") },
     SearchEntry { title: "Lyrics source", keywords: "provider auto apple musixmatch lrclib", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Player style", keywords: "square cover edge full player look lyrics fade", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Discord", keywords: "rich presence status rpc", cat: Category::Integrations, sub: Some("discord") },
     SearchEntry { title: "Last.fm", keywords: "scrobble lastfm audioscrobbler", cat: Category::Integrations, sub: Some("lastfm") },
     SearchEntry { title: "ListenBrainz", keywords: "scrobble listenbrainz", cat: Category::Integrations, sub: Some("listenbrainz") },
@@ -304,6 +305,11 @@ pub(crate) fn language(s: &AppSettings) -> &str {
 
 pub(crate) fn romanize_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "romanizeLyrics"], true)
+}
+
+// the full player's cover as a square card with softly fading lyrics, instead of the edge to edge cover melting into the wash
+pub(crate) fn square_player(s: &AppSettings) -> bool {
+    pref_str(s, &["nowPlaying", "playerStyle"], "edge") == "square"
 }
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data

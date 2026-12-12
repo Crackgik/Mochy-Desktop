@@ -555,6 +555,9 @@ const KO: &[(&str, &str)] = &[
     ("Hide explicit songs on Home", "홈에서 청소년 유해 곡 숨기기"),
     ("Mix", "믹스"),
     // now playing settings
+    ("Player style", "플레이어 스타일"),
+    ("Edge to edge", "화면 가득"),
+    ("Square", "정사각형"),
     ("Lyrics text size", "가사 글자 크기"),
     ("Lyrics timing offset", "가사 싱크 조절"),
     ("Romanise lyrics", "가사 발음 표기"),

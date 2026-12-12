@@ -1,7 +1,7 @@
 // the right pane with the queue or lyrics, beside the page on wide windows and over it with a scrim on narrow ones
 
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
-use super::{lyrics, Metrics, PaneTab, Shell};
+use super::{cover_fade, lyrics, Metrics, PaneTab, Shell};
 use crate::gfx::{Backdrop, Color, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, HOVER, PANEL, SURFACE, SWITCH_ON, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
@@ -129,6 +129,7 @@ fn pane_lyrics(shell: &Shell) -> lyrics::LyricsLook {
         romanize: romanize_enabled(&shell.settings),
         animations: animations_enabled(&shell.settings),
         bloom_shader: shell.lyrics_bloom.clone(),
+        edge_fade: false,
     }
 }
 
@@ -146,11 +147,9 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let Some(song) = shell.current.clone() else {
         return list.child(text("Nothing playing yet. Pick a song from your home.", font(14.0, TEXT_SECONDARY).line_height(1.4)).margin(6.0, 2.0, 0.0, 2.0));
     };
-    let cover = shell.covers(scale).get(&song.thumbnail, 46.0, 46.0);
-    let art = match cover {
-        Some(c) => image(c).size(46.0, 46.0).radius(10.0),
-        None => div().size(46.0, 46.0).no_shrink().radius(10.0).bg(SURFACE),
-    };
+    let anim = animations_enabled(&shell.settings);
+    let cover = cover_fade::cover(ui, id("pane-cover"), &song.thumbnail, anim, |u| shell.images.get(&shell.backend, u, 46.0, 46.0, scale));
+    let art = cover.stack(46.0, 46.0, 10.0, div().radius(10.0).bg(SURFACE));
     let now = row()
         .gap(11.0)
         .p(12.0)
