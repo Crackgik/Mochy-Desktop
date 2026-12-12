@@ -2539,6 +2539,7 @@ dependencies = [
  "souvlaki",
  "symphonia",
  "symphonia-opus",
+ "sys-locale",
  "taffy",
  "tokio",
  "tray-icon",

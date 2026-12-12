@@ -5,6 +5,7 @@ mod backend;
 mod canvas;
 mod firewall;
 mod gfx;
+mod i18n;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;
