@@ -1872,6 +1872,22 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
     Playable { buffer, duration: None, loudness_db: None, meta }
 }
 
+// turns youtube's reason into a plain sentence, so a dropped connection isn't blamed on youtube
+fn classify_stream_error(reason: &str) -> String {
+    let lower = reason.to_lowercase();
+    // the bot check is youtube doubting this computer for a while, not this song needing an account
+    if lower.contains("not a bot") {
+        return "YouTube is checking this isn't a bot. Try again in a moment.".into();
+    }
+    if lower.contains("sign in") || lower.contains("age") || lower.contains("login_required") {
+        return "YouTube wants you signed in to play this one, so it was skipped.".into();
+    }
+    if lower.contains("network error") || lower.contains("dns") || lower.contains("timed out") {
+        return "Couldn't reach YouTube. Check your connection and try again.".into();
+    }
+    "YouTube wouldn't hand over this song. Try again in a moment.".into()
+}
+
 // asks youtube where the song lives and starts downloading it, answering as soon as the first bytes can
 async fn start_stream(innertube: &Arc<InnerTube>, song_id: &str, high_quality: bool) -> Result<Playable, String> {
     // youtube's player answer sometimes never comes, and past this saying so beats a song that silently never starts
@@ -1881,15 +1897,7 @@ async fn start_stream(innertube: &Arc<InnerTube>, song_id: &str, high_quality: b
         Ok(Err(reason)) => {
             // youtube's own words go to the log, since the popup only says it in plain terms
             crate::diag::log(&format!("no link for {song_id}: {reason}"));
-            let reason = reason.to_lowercase();
-            // the bot check is youtube doubting this computer for a while, not this song needing an account
-            if reason.contains("not a bot") {
-                return Err("YouTube is checking this isn't a bot. Try again in a moment.".into());
-            }
-            if reason.contains("sign in") || reason.contains("age") {
-                return Err("YouTube wants you signed in to play this one.".into());
-            }
-            return Err("YouTube wouldn't hand over this song. Try again in a moment.".into());
+            return Err(classify_stream_error(&reason));
         }
         Err(_) => {
             crate::diag::log(&format!("no link for {song_id}: youtube didn't answer within {} seconds", STREAM_TIMEOUT.as_secs()));
@@ -2227,5 +2235,21 @@ mod tests {
         let fit_px = cover_pixels(&bytes, 160, 160, 0.0, false, true).unwrap();
         assert_eq!((fit_px.width, fit_px.height), (160, 160));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_error_messages_distinguish_network_from_youtube() {
+        assert_eq!(
+            classify_stream_error("VISIONOS: Network error: error sending request"),
+            "Couldn't reach YouTube. Check your connection and try again."
+        );
+        assert_eq!(
+            classify_stream_error("VISIONOS: LOGIN_REQUIRED"),
+            "YouTube wants you signed in to play this one, so it was skipped."
+        );
+        assert_eq!(
+            classify_stream_error("VISIONOS: only serves the start of the song"),
+            "YouTube wouldn't hand over this song. Try again in a moment."
+        );
     }
 }

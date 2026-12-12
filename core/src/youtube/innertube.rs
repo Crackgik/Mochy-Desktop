@@ -19,6 +19,8 @@ pub struct InnerTube {
     // playback's own connections, swapped for new ones when songs keep failing, the way reopening the app would
     playback: std::sync::RwLock<Client>,
     visitor_data: RwLock<Option<String>>,
+    own_visitor_ids: RwLock<HashMap<&'static str, String>>,
+    visitor_mint_lock: tokio::sync::Mutex<()>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
     proxy_port: RwLock<u16>,
 }
@@ -43,6 +45,8 @@ impl InnerTube {
             stream_http,
             playback: std::sync::RwLock::new(playback),
             visitor_data: RwLock::new(None),
+            own_visitor_ids: RwLock::new(HashMap::new()),
+            visitor_mint_lock: tokio::sync::Mutex::new(()),
             stream_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
         })
@@ -73,6 +77,7 @@ impl InnerTube {
             }
         }
         self.reset_visitor_data().await;
+        self.own_visitor_ids.write().await.clear();
         self.stream_cache.write().await.clear();
     }
 
@@ -120,6 +125,32 @@ impl InnerTube {
             .find(|s| s.starts_with("Cgt") || s.starts_with("Cgs"))
     }
 
+    async fn visitor_for(&self, client: &YouTubeClient) -> Option<String> {
+        if !client.own_visitor_id {
+            return self.ensure_visitor_data().await;
+        }
+        if let Some(existing) = self.own_visitor_ids.read().await.get(client.name).cloned() {
+            return Some(existing);
+        }
+        let _guard = self.visitor_mint_lock.lock().await;
+        if let Some(existing) = self.own_visitor_ids.read().await.get(client.name).cloned() {
+            return Some(existing);
+        }
+        let body = json!({ "context": client.context(None) });
+        let answer = self.post_inner(&self.play_http(), "visitor_id", client, body, &[], None).await.ok()?;
+        let visitor = answer.get("responseContext").get("visitorData").string()?;
+        self.own_visitor_ids.write().await.insert(client.name, visitor.clone());
+        Some(visitor)
+    }
+
+    async fn reset_visitor_for(&self, client: &YouTubeClient) {
+        if client.own_visitor_id {
+            self.own_visitor_ids.write().await.remove(client.name);
+        } else {
+            self.reset_visitor_data().await;
+        }
+    }
+
     pub async fn post(
         &self,
         endpoint: &str,
@@ -136,24 +167,33 @@ impl InnerTube {
         http: &Client,
         endpoint: &str,
         client: &YouTubeClient,
-        mut body: Value,
+        body: Value,
         query: &[(&str, &str)],
     ) -> Result<Json, String> {
+        let visitor = self.visitor_for(client).await;
+        self.post_inner(http, endpoint, client, body, query, visitor.as_deref()).await
+    }
+
+    async fn post_inner(
+        &self,
+        http: &Client,
+        endpoint: &str,
+        client: &YouTubeClient,
+        mut body: Value,
+        query: &[(&str, &str)],
+        visitor: Option<&str>,
+    ) -> Result<Json, String> {
         let mut url = format!(
-            "https://music.youtube.com/youtubei/v1/{}?prettyPrint=false",
-            endpoint
+            "{}/youtubei/v1/{}?prettyPrint=false",
+            client.api_origin, endpoint
         );
         for (k, v) in query {
             let encoded_v: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect();
             url.push_str(&format!("&{}={}", k, encoded_v));
         }
 
-        let visitor = self.visitor_data.read().await.clone();
         if let Some(obj) = body.as_object_mut() {
-            obj.insert(
-                "context".to_string(),
-                client.context(visitor.as_deref()),
-            );
+            obj.insert("context".to_string(), client.context(visitor));
         }
 
         let mut req = http
@@ -161,13 +201,17 @@ impl InnerTube {
             .header("Content-Type", "application/json")
             .header("User-Agent", client.user_agent)
             .header("Accept-Language", "en-US,en;q=0.9")
-            .header("X-Goog-Api-Format-Version", "1")
+            .header("X-Goog-Api-Format-Version", client.api_format_version)
             .header("X-YouTube-Client-Name", client.id)
-            .header("X-YouTube-Client-Version", client.version)
-            .header("X-Origin", "https://music.youtube.com")
-            .header("Referer", "https://music.youtube.com/");
+            .header("X-YouTube-Client-Version", client.version);
 
-        if let Some(ref v) = visitor {
+        if client.send_origin_headers {
+            req = req
+                .header("X-Origin", client.api_origin)
+                .header("Referer", format!("{}/", client.api_origin));
+        }
+
+        if let Some(v) = visitor {
             req = req.header("X-Goog-Visitor-Id", v);
         }
 
@@ -1138,20 +1182,12 @@ impl InnerTube {
             }
         }
 
-        self.ensure_visitor_data().await;
         let mut reasons = Vec::new();
         let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
         let port = self.get_proxy_port().await;
 
         for client in &clients {
-            let mut answer = self.player(client, video_id).await;
-            // a bot check usually clears with a fresh visitor id, and it's worth one more ask since only visionos links play to the end
-            if matches!(&answer, Err(reason) if reason.contains("not a bot")) {
-                self.reset_visitor_data().await;
-                self.ensure_visitor_data().await;
-                answer = self.player(client, video_id).await;
-            }
-            let response = match answer {
+            let response = match self.player_with_retry(client, video_id).await {
                 Ok(r) => r,
                 Err(reason) => {
                     reasons.push(format!("{}: {}", client.name, reason));
@@ -1187,7 +1223,6 @@ impl InnerTube {
             return Ok(info);
         }
 
-        self.reset_visitor_data().await;
         Err(reasons
             .into_iter()
             .next()
@@ -1211,6 +1246,19 @@ impl InnerTube {
         let n = guard.len();
         guard.clear();
         n
+    }
+
+    // one client's player answer, retrying once with a fresh visitor id if youtube raises a bot check
+    async fn player_with_retry(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
+        let answer = self.player(client, video_id).await;
+        if let Err(ref reason) = answer {
+            let lower = reason.to_lowercase();
+            if lower.contains("not a bot") || lower.contains("login_required") {
+                self.reset_visitor_for(client).await;
+                return self.player(client, video_id).await;
+            }
+        }
+        answer
     }
 
     // one client's player answer, or youtube's reason when it won't play the song for that client
@@ -1462,17 +1510,10 @@ impl InnerTube {
 
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
     pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
-        self.ensure_visitor_data().await;
         let max_height = if high_quality { 720 } else { 480 };
         let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
         for client in &clients {
-            let mut answer = self.player(client, video_id).await;
-            if matches!(&answer, Err(reason) if reason.contains("not a bot")) {
-                self.reset_visitor_data().await;
-                self.ensure_visitor_data().await;
-                answer = self.player(client, video_id).await;
-            }
-            let Ok(response) = answer else { continue };
+            let Ok(response) = self.player_with_retry(client, video_id).await else { continue };
             let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height) else { continue };
             if self.serves_whole_url(&picked.url, &picked.headers, picked.content_length).await {
                 return Ok(picked);
@@ -1626,7 +1667,6 @@ impl InnerTube {
         video_id: &str,
         uploaded_only: bool,
     ) -> Result<Option<String>, String> {
-        self.ensure_visitor_data().await;
         let clients = [
             YouTubeClient::VISION_OS,
             YouTubeClient::IPAD_OS,
