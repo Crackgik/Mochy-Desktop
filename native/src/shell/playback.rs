@@ -405,7 +405,7 @@ impl Shell {
     }
 
     // whether next has somewhere to go, a later song in the queue or radio filling in after the last one
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn can_go_next(&self) -> bool {
         self.index + 1 < self.queue.len()
             || (autoplay_enabled(&self.settings) && self.current.is_some())
