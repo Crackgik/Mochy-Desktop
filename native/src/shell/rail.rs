@@ -99,21 +99,27 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text: &
 
     let profile = id("rail-profile");
     let profile_glow = hover(ui, profile);
+    let profile_circle = if let Some(tex) = shell.profiles.avatar_tex {
+        div()
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .clip()
+            .scale(1.0 + 0.07 * profile_glow)
+            .child(image(tex).w_full().h_full().radius(15.0))
+    } else {
+        row()
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .center()
+            .scale(1.0 + 0.07 * profile_glow)
+            .bg_vertical(Color::rgba(0.894, 0.894, 0.91, 0.96), Color::rgba(0.569, 0.569, 0.596, 0.92))
+            .child(icon("profile", 15.0, Color::rgba(0.06, 0.06, 0.07, 0.85)))
+    };
     let footer = col()
         .align_center()
         .gap(6.0)
         .child(gear_btn)
-        .child(
-            row().id(profile).size(38.0, 38.0).radius(19.0).center().bg(Color::WHITE.with_alpha(0.08 * profile_glow)).child(
-                row()
-                    .size(30.0, 30.0)
-                    .radius(15.0)
-                    .center()
-                    .scale(1.0 + 0.07 * profile_glow)
-                    .bg_vertical(Color::rgba(0.894, 0.894, 0.91, 0.96), Color::rgba(0.569, 0.569, 0.596, 0.92))
-                    .child(icon("profile", 15.0, Color::rgba(0.06, 0.06, 0.07, 0.85))),
-            ),
-        );
+        .child(row().id(profile).size(38.0, 38.0).radius(19.0).center().bg(Color::WHITE.with_alpha(0.08 * profile_glow)).child(profile_circle));
 
     let rail = col()
         .align_center()
