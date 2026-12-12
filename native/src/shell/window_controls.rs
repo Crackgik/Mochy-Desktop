@@ -24,13 +24,13 @@ pub enum WindowRequest {
     ToggleFullscreen,
     ExitFullscreen,
     Close,
-    // the tray icon shows or hides the window, and quits even when closing only hides to the tray
+    // quits even when closing only hides to the tray, for the tray's quit, profile switches and updates
+    Quit,
+    // the tray icon shows or hides the window
     #[cfg(any(target_os = "linux", windows))]
     Show,
     #[cfg(any(target_os = "linux", windows))]
     Hide,
-    #[cfg(any(target_os = "linux", windows))]
-    Quit,
 }
 
 // where the pill ends at the top, so the queue pane's header can sit just below it
