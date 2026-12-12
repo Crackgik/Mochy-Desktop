@@ -1366,7 +1366,7 @@ mod tests {
             }],
             continuation: None,
         };
-        hero.sync(Some(&page), None, 0.0);
+        hero.sync(Some(&page), None, Personal { recent: None, gacha: &[], picks: &[] }, 0.0);
         assert_eq!(hero.index, 0);
 
         // simulate one flick followed by 1.2s of decaying trackpad momentum

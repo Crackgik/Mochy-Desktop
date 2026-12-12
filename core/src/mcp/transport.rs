@@ -317,7 +317,7 @@ fn spawn_unix_accept(
                         });
                         return;
                     };
-                    if stream.peer_cred().ok().and_then(|c| c.uid()).is_some_and(|u| u != expected_uid) {
+                    if stream.peer_cred().ok().map(|c| c.uid()).is_some_and(|u| u != expected_uid) {
                         continue;
                     }
                     if clients.load(Ordering::Relaxed) >= CONNECTION_LIMIT {
