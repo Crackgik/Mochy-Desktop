@@ -1953,23 +1953,16 @@ impl InnerTube {
     }
 }
 
-// Symphonia's enabled AAC decoder handles AAC-LC. YouTube can also list other
-// codecs inside an MP4 container, so don't label those streams AAC and hand
-// them to a decoder that cannot open them.
+// only what the decoder opens, since youtube also lists he-aac and dolby tracks that end in the unplayable format popup
 fn supported_audio_mime(mime: &str) -> bool {
-    if !mime.starts_with("audio/mp4") {
-        return false;
-    }
     let lower = mime.to_ascii_lowercase();
-    match lower.split_once("codecs=") {
-        Some((_, codecs)) => codecs
-            .trim_matches(['\'', '"', ' '])
-            .split(',')
-            .any(|codec| codec.trim() == "mp4a.40.2"),
-        // Older player responses sometimes omit codecs. audio/mp4 is the
-        // client's AAC-only response format in that case.
-        None => true,
+    let codecs = lower.split_once("codecs=").map(|(_, c)| c.trim_matches(['\'', '"', ' ']).to_string());
+    let lists = |name: &str| codecs.as_deref().is_some_and(|c| c.split(',').any(|c| c.trim() == name));
+    if lower.starts_with("audio/mp4") {
+        // an mp4 with no codec list is the player's plain aac
+        return codecs.is_none() || lists("mp4a.40.2");
     }
+    lower.starts_with("audio/webm") && lists("opus")
 }
 
 #[cfg(test)]
@@ -1977,12 +1970,16 @@ mod stream_format_tests {
     use super::supported_audio_mime;
 
     #[test]
-    fn only_selects_mp4_aac_lc_streams() {
+    fn only_selects_streams_the_decoder_opens() {
         assert!(supported_audio_mime("audio/mp4; codecs=\"mp4a.40.2\""));
         assert!(supported_audio_mime("audio/mp4"));
+        assert!(supported_audio_mime("audio/webm; codecs=\"opus\""));
         assert!(!supported_audio_mime("audio/mp4; codecs=\"ac-3\""));
+        assert!(!supported_audio_mime("audio/mp4; codecs=\"ec-3\""));
         assert!(!supported_audio_mime("audio/mp4; codecs=\"mp4a.40.5\""));
-        assert!(!supported_audio_mime("audio/webm; codecs=\"opus\""));
+        assert!(!supported_audio_mime("audio/mp4; codecs=\"mp4a.40.29\""));
+        assert!(!supported_audio_mime("audio/webm; codecs=\"vorbis\""));
+        assert!(!supported_audio_mime("audio/webm"));
     }
 }
 
