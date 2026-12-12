@@ -1,7 +1,7 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::Color;
-use crate::theme::{font, HOVER, TEXT};
+use crate::theme::{font, ACCENT, HOVER, TEXT};
 use crate::ui::{div, icon, row, sub, text, Curve, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
@@ -154,6 +154,7 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     let (edited, submitted) = ui.edit_text(me, value, opts.max_len, opts.digits_only);
     let focused = ui.is_focused(me);
     let focus_t = ui.flag(sub(me, 11), focused, 0.18);
+    let selected = ui.text_is_selected(me);
     let h = hover(ui, me);
     let bg = match opts.bg {
         Some(c) => Color::rgba(
@@ -169,8 +170,20 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         let label = if caret_on { format!("|{}", opts.placeholder) } else { opts.placeholder.to_string() };
         text(label, font(opts.font_size, Color::WHITE.with_alpha(0.42 + 0.08 * focus_t)).tracking(0.0).lines(1))
     } else {
-        let shown = if caret_on { format!("{value}|") } else { value.clone() };
-        text(shown, font(opts.font_size, TEXT).tracking(opts.tracking).lines(1))
+        let shown = if caret_on && !selected {
+            format!("{value}|")
+        } else {
+            value.clone()
+        };
+        let content = text(
+            shown,
+            font(opts.font_size, TEXT).tracking(opts.tracking).lines(1),
+        );
+        if selected {
+            content.bg(ACCENT.with_alpha(0.55)).radius(2.0)
+        } else {
+            content
+        }
     };
     let mut field = row()
         .id(me)
