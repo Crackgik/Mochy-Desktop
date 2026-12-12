@@ -9,7 +9,7 @@ const SIZE_STEP: u32 = 64;
 // offscreen textures unused for this long are handed back to the gpu regardless of frame rate
 const IDLE_AGE: Duration = Duration::from_secs(3);
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
-// cap pooled offscreen layer/blur vram so retina spikes shrink right back down
+// past this the pool lets go of textures the last frame didn't draw into, so retina spikes shrink right back down
 const MAX_POOL_BYTES: usize = 36 * 1024 * 1024;
 
 pub(crate) struct PoolTex {
@@ -19,6 +19,8 @@ pub(crate) struct PoolTex {
     pub height: u32,
     busy: bool,
     last_used: Instant,
+    // the frame that last drew into it, so the cap never throws away what that frame needed
+    frame: u64,
     texture: wgpu::Texture,
 }
 
@@ -26,6 +28,7 @@ pub(crate) struct PoolTex {
 pub(crate) struct Pool {
     pub items: Vec<PoolTex>,
     pub generation: u64,
+    frame: u64,
     last_sweep: Option<Instant>,
 }
 
@@ -47,6 +50,7 @@ impl Pool {
         if let Some(i) = best {
             self.items[i].busy = true;
             self.items[i].last_used = now;
+            self.items[i].frame = self.frame;
             return i;
         }
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -61,7 +65,7 @@ impl Pool {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind = texture_bind(gpu, layout, sampler, &view);
-        self.items.push(PoolTex { view, bind, width, height, busy: true, last_used: now, texture });
+        self.items.push(PoolTex { view, bind, width, height, busy: true, last_used: now, frame: self.frame, texture });
         self.items.len() - 1
     }
 
@@ -104,9 +108,12 @@ impl Pool {
             t.busy = false;
         }
         let _ = self.sweep_idle();
+        let drawn = self.frame;
+        self.frame = self.frame.wrapping_add(1);
         let mut total: usize = self.items.iter().map(tex_bytes).sum();
         if total > MAX_POOL_BYTES {
-            let mut order: Vec<usize> = (0..self.items.len()).collect();
+            // only spares go, since dropping one this frame drew into makes the next frame build it again, and the full player with lyrics did that every frame
+            let mut order: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].frame != drawn).collect();
             order.sort_by_key(|&i| self.items[i].last_used);
             let mut drop_flags = vec![false; self.items.len()];
             for i in order {
