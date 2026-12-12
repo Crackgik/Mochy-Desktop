@@ -743,8 +743,9 @@ impl Shell {
                 let was_yt = settings_prefs::yt_video_enabled(&self.settings);
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
                 let was_hq = settings_prefs::canvas_high_quality(&self.settings);
-                self.settings = s;
+                self.settings = s.clone();
                 self.settings_ui.devices.device_name_synced = false;
+                self.onboarding.sync_profile_from_settings(&s);
                 self.apply_settings();
                 self.refresh_greeting();
                 // if a controlling phone toggled video or cover quality remotely, start or refresh the stream right away
@@ -850,10 +851,12 @@ impl Shell {
                     self.toast(format!("Paired with {}.", dev.name));
                 }
                 LinkReply::PairResult(Err(err)) => {
-                    self.settings_ui.devices.pair_note = Some((err, true));
+                    self.settings_ui.devices.pair_note = Some((err.clone(), true));
+                    self.onboarding.pair_note = Some((err, true));
                 }
                 LinkReply::PairingResult(Err(err)) => {
-                    self.settings_ui.devices.pair_note = Some((err, true));
+                    self.settings_ui.devices.pair_note = Some((err.clone(), true));
+                    self.onboarding.pair_note = Some((err, true));
                 }
                 LinkReply::PairingResult(Ok(_)) => {}
                 LinkReply::Paired { id, name } => {
@@ -867,6 +870,9 @@ impl Shell {
                 LinkReply::SyncResult { id, result } => {
                     self.onboarding.on_synced(&id);
                     match result {
+                        Ok(msg) if msg.is_empty() => {}
+                        // onboarding's first sync may already be running, and saying so there only confuses
+                        Err(err) if err.contains("Already syncing") && self.onboarding.active() => {}
                         Ok(msg) | Err(msg) => self.toast(msg),
                     }
                 }
