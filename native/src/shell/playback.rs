@@ -281,6 +281,9 @@ impl Shell {
         if self.play.seek_on_load.as_ref().is_some_and(|(id, _)| *id != song.id) {
             self.play.seek_on_load = None;
         }
+        if self.alert_song.take().is_some() {
+            self.alert = None;
+        }
         self.index = index;
         self.reported = None;
         self.play.stall = None;
@@ -784,8 +787,10 @@ impl Shell {
         let auto_skip = !in_a_row && !pref_bool(&self.settings, &["playback", "disableAutoSkip"], false) && !is_output_error(&message);
         self.alert_song = Some(self.index);
         if auto_skip && self.index + 1 < self.queue.len() {
+            let failed = self.index;
+            self.play_index(failed + 1);
             self.alert = Some(Alert::problem(format!("Skipped \u{201c}{title}\u{201d}"), format!("{message} The next song is playing instead."), vec![AlertAction::Retry, AlertAction::Dismiss]));
-            self.play_index(self.index + 1);
+            self.alert_song = Some(failed);
         } else {
             let message = if in_a_row { format!("{message} The last few songs didn't play either, so playback stopped here instead of skipping on.") } else { message };
             self.alert = Some(Alert::problem(format!("Couldn't play \u{201c}{title}\u{201d}"), message, vec![AlertAction::Skip, AlertAction::Retry]));
