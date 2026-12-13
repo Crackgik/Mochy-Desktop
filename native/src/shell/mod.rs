@@ -923,7 +923,7 @@ impl Shell {
         self.hidden = hidden;
         if hidden {
             self.pause_decoders();
-        } else if !self.restricted {
+        } else {
             self.resume_foreground_media();
         }
     }
@@ -1018,14 +1018,22 @@ impl Shell {
 
     // fetches lyrics and animated media skipped while a track changed in the background
     fn resume_foreground_media(&mut self) {
-        if !std::mem::take(&mut self.bg_media_pending) {
+        if !self.bg_media_pending {
             return;
         }
-        let Some(song) = self.current.clone() else { return };
+        let Some(song) = self.current.clone() else {
+            self.bg_media_pending = false;
+            return;
+        };
         if matches!(self.lyrics, LyricsState::Nothing) {
             self.lyrics = LyricsState::Finding;
             self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
         }
+        if self.restricted {
+            // keep video deferred until the window is focused too
+            return;
+        }
+        self.bg_media_pending = false;
         let hq = settings_prefs::canvas_high_quality(&self.settings);
         if settings_prefs::animated_covers_enabled(&self.settings) && self.canvas.as_ref().is_none_or(|c| c.song_id() != song.id) {
             self.backend.canvas(song.clone(), hq);
