@@ -480,6 +480,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Touch(touch) => r.touch(touch, scale),
             WindowEvent::ModifiersChanged(m) => r.modifiers = m.state(),
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                if r.ui.has_focus() && !text.is_empty() {
+                    r.ui.input.typed.push_str(&text);
+                    r.dirty = true;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // f11 on desktop and ctrl+cmd+f on mac toggle real os fullscreen even while typing in a field
                 if !event.repeat && !system::MOBILE {
