@@ -480,6 +480,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Touch(touch) => r.touch(touch, scale),
             WindowEvent::ModifiersChanged(m) => r.modifiers = m.state(),
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                if r.ui.has_focus() && !text.is_empty() {
+                    r.ui.input.typed.push_str(&text);
+                    r.dirty = true;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // f11 on desktop and ctrl+cmd+f on mac toggle real os fullscreen even while typing in a field
                 if !event.repeat && !system::MOBILE {
@@ -984,6 +990,10 @@ impl Running {
         if std::mem::take(&mut self.blur_after_frame) {
             self.ui.blur();
         }
+    }
+
+    // keeps the operating system's input method enabled while a text field has focus
+    fn sync_ime(&mut self, window: &Window) {
         let wanted = self.ui.has_focus();
         if wanted != self.keyboard_up {
             self.keyboard_up = wanted;
@@ -1111,6 +1121,7 @@ impl Running {
         if system::MOBILE {
             self.after_touch_frame(&window);
         }
+        self.sync_ime(&window);
 
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let target = Some((&view, self.config.format, self.config.color_space));
