@@ -10,9 +10,9 @@ pub(crate) const UPCOMING_SCALE: f32 = 0.98;
 pub(crate) const PAST_SCALE: f32 = 0.93;
 pub(crate) const DEFAULT_SCALE: f32 = 0.95;
 
-pub(crate) const UPCOMING_ALPHA: f32 = 0.50;
-pub(crate) const PAST_ALPHA: f32 = 0.24;
-pub(crate) const RESTING_ALPHA: f32 = 0.38;
+pub(crate) const UPCOMING_ALPHA: f32 = 0.48;
+pub(crate) const PAST_ALPHA: f32 = 0.34;
+pub(crate) const RESTING_ALPHA: f32 = 0.42;
 pub(crate) const UNSUNG_ALPHA: f32 = 0.58;
 
 // alpha, scale and wave linger run 600ms, blur runs 350ms and the recenter runs 950ms

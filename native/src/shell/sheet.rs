@@ -1,19 +1,19 @@
 // the sheet every menu shares, the phone's song menu look (YouTubeSongMenu.kt), big cards up top and groups of rows under, rising from the button or pointer that opened it
 
-use super::settings_prefs::{animated_covers_enabled, canvas_high_quality, pref_bool, set_pref, yt_video_enabled};
+use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, pref_bool, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL as THEME_PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use serde_json::json;
 
-pub(super) const PANEL: Color = Color::hex(0x232323);
-pub(super) const TILE: Color = Color::hex(0x333333);
-pub(super) const TILE_LIT: Color = Color::hex(0x414141);
+pub(super) const PANEL: Color = THEME_PANEL;
+pub(super) const TILE: Color = SURFACE;
+pub(super) const TILE_LIT: Color = SURFACE_HOVER;
 const DANGER: Color = Color::hex(0xff8a80);
 
 // fixed sizes, so the panel's height is known before it's laid out and it can sit right on its button
@@ -611,21 +611,25 @@ pub(super) fn place(ui: &Ui, anchor: Id, at: Option<(f32, f32)>, w: f32, h: f32,
     (rect, if below { -1.0 } else { 1.0 })
 }
 
-// the sheet's own card, rising a little toward where it opened from as it fades in
-pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: f32) -> El<'a> {
-    col()
+// the sheet's own card, frosted glassmorphism on floating overlay sheets
+pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: f32, glass: bool) -> El<'a> {
+    let mut el = col()
         .id(me)
         .w_full()
         .h_full()
         .p(pad)
         .gap(GAP)
-        .radius(24.0)
-        .bg(PANEL)
-        .stroke(0.75, Color::WHITE.with_alpha(0.06))
+        .radius(16.0)
+        .bg(if glass { GLASS_TINT } else { PANEL })
+        .stroke(1.0, BORDER_GLASS)
         .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
-        .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open))
+        .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open));
+    if glass {
+        el = el.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
+    el
 }
 
 // a light dim, and a click anywhere outside puts the sheet away
@@ -672,7 +676,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     } else {
         col().w_full().gap(GAP).children(body)
     };
-    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD).child(inner);
+    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD, blur_enabled(&shell.settings)).child(inner);
     ui.render(scene, text_system, sheet, rect);
 }
 

@@ -6,12 +6,11 @@ use super::Covers;
 use crate::backend::ArtistData;
 use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Color, Fill, ImageId, Rect};
-use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use mochy_core::youtube::models::{ArtistPage, SongItem, YTItem};
 
-const CARD: Color = Color::hex(0x2e2e2e);
 // artist shelves keep their scroll ids apart from home's
 const SHELF_BASE: usize = 700;
 
@@ -53,7 +52,7 @@ impl ArtistView {
     }
 
     pub fn hero_height(area_h: f32) -> f32 {
-        (area_h * 0.62).clamp(380.0, 620.0)
+        (area_h * 0.34).clamp(240.0, 310.0)
     }
 
     // a still for behind the name, quantized so window resizes reuse the same cached banner
@@ -84,7 +83,7 @@ impl ArtistView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, top: f32, live: Option<ImageId>, live_fade: f32) -> (El<'a>, ArtistAction) {
+    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, live: Option<ImageId>, live_fade: f32) -> (El<'a>, ArtistAction) {
         let mut action = ArtistAction::None;
         if ui.clicked(id("artist-back")) {
             action = ArtistAction::Back;
@@ -109,11 +108,11 @@ impl ArtistView {
             Some(Ok(d)) => d.page.artist.thumbnail.clone(),
             _ => None,
         };
-        let photo = thumb.as_deref().and_then(|u| covers.get(u, 124.0, 124.0));
+        let photo = thumb.as_deref().and_then(|u| covers.get(u, 88.0, 88.0));
 
-        // the picture moves at half the page's speed, and fades into black underneath the name
+        // the picture moves subtly, and fades into panel beneath the name
         let backdrop = paint(move |p: &mut Painter<'_>, r: Rect| {
-            let drift = scroll * 0.45;
+            let drift = scroll * 0.35;
             let pic = Rect::new(r.x, r.y + drift, r.w, r.h);
             p.scene.push_clip(r, 0.0);
             match (still, live) {
@@ -127,8 +126,8 @@ impl ArtistView {
                 (None, Some(v)) => draw_cover(p, v, pic, 16.0 / 9.0, live_fade),
                 (None, None) => p.scene.fill(pic, 0.0, SURFACE),
             }
-            p.scene.fill(r, 0.0, Color::BLACK.with_alpha(0.22));
-            p.scene.fill(r, 0.0, Fill::Linear { from: (0.0, r.y + r.h * 0.38), to: (0.0, r.bottom()), start: Color::TRANSPARENT, end: Color::BLACK });
+            p.scene.fill(r, 0.0, Color::BLACK.with_alpha(0.28));
+            p.scene.fill(r, 0.0, Fill::Linear { from: (0.0, r.y + r.h * 0.36), to: (0.0, r.bottom()), start: Color::TRANSPARENT, end: PANEL });
             p.scene.pop_clip();
         })
         .absolute(Some(0.0), Some(0.0), None, Some(0.0))
@@ -140,40 +139,40 @@ impl ArtistView {
         };
         let line = [subscribers, listeners].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let avatar = match photo {
-            Some(img) => image(img).size(124.0, 124.0).radius(62.0).stroke(2.0, Color::WHITE.with_alpha(0.18)),
-            None => row().size(124.0, 124.0).radius(62.0).center().bg(SURFACE).child(icon("artist", 40.0, TEXT_SECONDARY)),
+            Some(img) => image(img).size(88.0, 88.0).radius(44.0).stroke(1.5, BORDER_SUBTLE),
+            None => row().size(88.0, 88.0).radius(44.0).center().bg(SURFACE).stroke(1.0, BORDER_SUBTLE).child(icon("artist", 30.0, TEXT_SECONDARY)),
         };
         let buttons = row()
-            .gap(12.0)
+            .gap(8.0)
             .align_center()
             .child(pill(ui, "artist-play", "play", "Play"))
             .child(round(ui, "artist-shuffle", "shuffle"))
             .child(round(ui, "artist-radio", "radio"));
         let logo_fade = ui.flag(sub(id("artist-logo-fade"), id(&self.id)), logo.is_some(), 0.35);
         let heading = match logo {
-            Some((img, lw, lh)) => image(img).size(lw, lh).no_shrink().opacity(logo_fade).margin(0.0, 0.0, 6.0, 0.0),
-            None => text_raw(self.name.as_str(), bold(64.0, TEXT).tracking(-0.05).lines(2)),
+            Some((img, lw, lh)) => image(img).size(lw, lh).no_shrink().opacity(logo_fade).margin(0.0, 0.0, 4.0, 0.0),
+            None => text_raw(self.name.as_str(), bold(36.0, TEXT).lines(2)),
         };
         let name_block = col()
             .grow(1.0)
             .min_w(0.0)
-            .gap(6.0)
-            .child(avatar.margin(0.0, 0.0, 14.0, 0.0).shadow(16.0, 40.0, Color::BLACK.with_alpha(0.4)))
+            .gap(4.0)
+            .child(avatar.margin(0.0, 0.0, 8.0, 0.0))
             .child(heading)
-            .child_if(!line.is_empty(), || text(line, bold(16.0, Color::WHITE.with_alpha(0.86)).lines(1)));
+            .child_if(!line.is_empty(), || text(line, font(13.5, TEXT_SECONDARY).lines(1)));
         let hero = div()
             .w_full()
             .h(hero_h)
             .no_shrink()
             .child(backdrop)
-            .child(row().absolute(None, Some(frame.gutter + 8.0), Some(28.0), Some(frame.content_x + 32.0)).align_end().gap(20.0).child(name_block).child(buttons));
+            .child(row().absolute(None, Some(frame.gutter), Some(20.0), Some(frame.content_x)).align_end().gap(16.0).child(name_block).child(buttons));
 
         let mut page = col().scroll_y(id("artist")).w_full().h_full().child(hero);
         match &self.loaded {
-            None => page = page.child(text("Opening...", font(14.0, TEXT_SECONDARY)).margin(20.0, 0.0, 0.0, frame.content_x + 32.0)),
+            None => page = page.child(text("Opening...", font(14.0, TEXT_SECONDARY)).margin(16.0, 0.0, 0.0, frame.content_x)),
             Some(Err(message)) => {
                 let retry = pill(ui, "artist-retry", "update", "Try again");
-                page = page.child(col().gap(14.0).pad(20.0, 0.0, 0.0, frame.content_x + 32.0).child(text(crate::i18n::tr(message.clone().into()), font(14.0, TEXT_SECONDARY))).child(retry));
+                page = page.child(col().gap(12.0).pad(16.0, 0.0, 0.0, frame.content_x).child(text(crate::i18n::tr(message.clone().into()), font(14.0, TEXT_SECONDARY))).child(retry));
             }
             Some(Ok(data)) => {
                 page = page.child(self.cards(ui, covers, data, frame, &mut action));
@@ -183,25 +182,27 @@ impl ArtistView {
                     }
                     page = page.child(shelves::shelf(ui, covers, section, Look::Auto, SHELF_BASE + i, frame, None));
                 }
-                page = page.child(div().h(140.0));
+                page = page.child(div().h(frame.bottom));
             }
         }
         let back_me = id("artist-back");
         let lit = hover(ui, back_me);
         let back = row()
             .id(back_me)
+            .h(32.0)
+            .px(12.0)
             .gap(6.0)
-            .px(14.0)
-            .py(8.0)
-            .radius(999.0)
-            .bg(Color::BLACK.with_alpha(0.3 + 0.15 * lit))
-            .child(icon("arrowLeft", 14.0, TEXT))
+            .radius(16.0)
+            .align_center()
+            .bg(SURFACE.with_alpha(0.88).lerp(SURFACE_HOVER, lit))
+            .stroke(1.0, BORDER_SUBTLE)
+            .child(icon("arrowLeft", 13.0, TEXT))
             .child(text("Back", bold(13.0, TEXT)))
-            .absolute(Some(top), None, None, Some((frame.content_x + 20.0).max(72.0)));
+            .absolute(Some(frame.top), None, None, Some(frame.content_x));
         (div().w_full().h_full().child(page).child(back), action)
     }
 
-    // about and the latest release, side by side as in the mockup
+    // about and the latest release, compact bento cards side by side
     fn cards<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, data: &'a ArtistData, frame: &Frame, action: &mut ArtistAction) -> El<'a> {
         let apple = self.editorial();
         let bio = apple.and_then(|a| a.bio.clone()).or_else(|| data.page.description.clone()).unwrap_or_else(|| format!("{} on YouTube Music.", self.name));
@@ -211,14 +212,15 @@ impl ArtistView {
             .w(0.0)
             .grow(1.0)
             .min_w(0.0)
-            .h(168.0)
-            .p(24.0)
-            .gap(10.0)
-            .radius(30.0)
-            .bg(CARD)
+            .h(136.0)
+            .p(18.0)
+            .gap(8.0)
+            .radius(14.0)
+            .bg(SURFACE)
+            .stroke(1.0, BORDER_SUBTLE)
             .clip()
-            .child(text("About", bold(19.0, TEXT).tracking(-0.03)))
-            .child(text(bio, font(14.0, TEXT_SECONDARY).line_height(1.42).lines(4)));
+            .child(text("About", bold(16.0, TEXT)))
+            .child(text(bio, font(13.0, TEXT_SECONDARY).line_height(1.4).lines(3)));
 
         // youtube's newest album or single when it has one since that's what can open, and apple's details fill in the rest
         let latest_item = data.page.sections.iter().filter(|s| s.items.iter().any(|i| matches!(i, YTItem::Album(_)))).flat_map(|s| s.items.iter()).find(|i| matches!(i, YTItem::Album(_)));
@@ -240,24 +242,25 @@ impl ArtistView {
             (_, Some(r)) => (r.name.clone(), r.date.clone().unwrap_or_default(), r.artwork.as_deref().map(|t| apple_art(t, 300, 300))),
             _ => ("Nothing new yet".to_string(), String::new(), None),
         };
-        let art = match cover.as_deref().and_then(|u| covers.get(u, 104.0, 104.0)) {
-            Some(img) => image(img).size(104.0, 104.0).radius(16.0).shadow(8.0, 22.0, Color::BLACK.with_alpha(0.4)),
-            None => div().size(104.0, 104.0).radius(16.0).bg(SURFACE).no_shrink(),
+        let art = match cover.as_deref().and_then(|u| covers.get(u, 72.0, 72.0)) {
+            Some(img) => image(img).size(72.0, 72.0).radius(10.0).no_shrink(),
+            None => div().size(72.0, 72.0).radius(10.0).bg(SURFACE_HOVER).no_shrink(),
         };
         let latest = col()
             .id(me)
             .w(0.0)
             .grow(1.0)
             .min_w(0.0)
-            .h(168.0)
-            .p(24.0)
-            .gap(12.0)
-            .radius(30.0)
-            .bg(CARD.lerp(Color::hex(0x383838), lit))
+            .h(136.0)
+            .p(18.0)
+            .gap(10.0)
+            .radius(14.0)
+            .bg(SURFACE.lerp(SURFACE_HOVER, lit))
+            .stroke(1.0, BORDER_SUBTLE)
             .scale(press)
-            .child(text("Latest Release", bold(19.0, TEXT).tracking(-0.03)))
-            .child(row().gap(16.0).align_center().child(art.size(84.0, 84.0)).child(col().grow(1.0).min_w(0.0).gap(4.0).child(text(name, bold(15.5, TEXT).lines(2))).child(text(detail, font(13.0, TEXT_SECONDARY).lines(1)))));
-        row().w_full().no_shrink().gap(24.0).pad(10.0, frame.gutter + 8.0, 18.0, frame.content_x + 32.0).child(about).child(latest)
+            .child(text("Latest Release", bold(16.0, TEXT)))
+            .child(row().gap(12.0).align_center().child(art).child(col().grow(1.0).min_w(0.0).gap(3.0).child(text(name, font(14.0, TEXT).lines(2))).child(text(detail, font(12.0, TEXT_SECONDARY).lines(1)))));
+        row().w_full().no_shrink().gap(16.0).pad(12.0, frame.gutter, 12.0, frame.content_x).child(about).child(latest)
     }
 }
 
@@ -288,23 +291,31 @@ fn draw_cover(p: &mut Painter<'_>, img: ImageId, r: Rect, aspect: f32, alpha: f3
 fn pill<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, label: &'static str) -> El<'a> {
     let me = id(me);
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.04, 0.95);
+    let press = bounce(ui, me, 1.0, 0.95);
     row()
         .id(me)
-        .h(46.0)
-        .px(24.0)
-        .gap(8.0)
-        .radius(23.0)
+        .h(36.0)
+        .px(16.0)
+        .gap(7.0)
+        .radius(18.0)
         .center()
-        .bg(Color::WHITE.with_alpha(0.92 + 0.08 * lit))
+        .bg(ACCENT.with_alpha(0.92 + 0.08 * lit))
         .scale(press)
-        .child(icon(glyph, 15.0, Color::BLACK))
-        .child(text(label, bold(15.0, Color::BLACK)))
+        .child(icon(glyph, 13.0, ACCENT_INK))
+        .child(text(label, bold(13.0, ACCENT_INK)))
 }
 
 fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {
     let me = id(me);
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.06, 0.92);
-    row().id(me).size(46.0, 46.0).radius(23.0).center().bg(Color::WHITE.with_alpha(0.86 + 0.14 * lit)).scale(press).child(icon(glyph, 17.0, Color::BLACK))
+    let press = bounce(ui, me, 1.0, 0.94);
+    row()
+        .id(me)
+        .size(36.0, 36.0)
+        .radius(18.0)
+        .center()
+        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
+        .stroke(1.0, BORDER_SUBTLE)
+        .scale(press)
+        .child(icon(glyph, 15.0, TEXT))
 }

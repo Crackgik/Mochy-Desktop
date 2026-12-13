@@ -1,8 +1,8 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::Color;
-use crate::theme::{font, ACCENT, HOVER, TEXT};
-use crate::ui::{div, icon, row, sub, text, Curve, El, Id, Ui};
+use crate::theme::{bold, font, BORDER_SUBTLE, HOVER, PILL_ACTIVE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::ui::{div, icon, id_at, row, sub, text, Curve, El, Id, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
 pub fn bounce(ui: &mut Ui, me: Id, hover: f32, press: f32) -> f32 {
@@ -181,7 +181,7 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
             font(opts.font_size, TEXT).tracking(opts.tracking).lines(1),
         );
         if selected {
-            content.bg(ACCENT.with_alpha(0.55)).radius(2.0)
+            content.bg(Color::WHITE.with_alpha(0.24)).radius(2.0)
         } else {
             content
         }
@@ -206,4 +206,40 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         field = field.child(icon_button(ui, clear_id, "close", (11.0, 11.0), 22.0, 0.7));
     }
     (field, edited || cleared, submitted)
+}
+
+// grouped single-row capsule filter bar shared across search, library and local pages
+pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static str], active: usize) -> El<'a> {
+    let mut strip = row()
+        .self_start()
+        .wrap()
+        .p(4.0)
+        .gap(4.0)
+        .radius(999.0)
+        .bg(Color::hex(0x151518))
+        .stroke(1.0, BORDER_SUBTLE);
+    for (i, label) in labels.iter().enumerate() {
+        let me = id_at(prefix, i);
+        let on = i == active;
+        let lit = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.97);
+        let bg = if on {
+            PILL_ACTIVE
+        } else {
+            SURFACE_HOVER.with_alpha(lit)
+        };
+        strip = strip.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(14.0)
+                .radius(999.0)
+                .center()
+                .no_shrink()
+                .bg(bg)
+                .scale(press)
+                .child(text(*label, bold(13.0, if on { TEXT } else { TEXT_SECONDARY }))),
+        );
+    }
+    strip
 }

@@ -1,38 +1,38 @@
 // the right pane with the queue or lyrics, beside the page on wide windows and over it with a scrim on narrow ones
 
-use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
+use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
 use super::{cover_fade, lyrics, Metrics, PaneTab, Shell};
-use crate::gfx::{Backdrop, Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, HOVER, PANEL, SURFACE, SWITCH_ON, TEXT, TEXT_SECONDARY};
+use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::theme::{
+    bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, HOVER, OUTER_GAP, PANEL, PANEL_RADIUS, PILL_ACTIVE,
+    SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
+};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 // an up next row is its cover plus padding, which is what a drag in the pane counts in
 const QUEUE_PITCH: f32 = 52.0;
 
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, m: &Metrics, open: f32) {
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, m: &Metrics, rect: Rect, open: f32) {
     let full = Rect::new(0.0, 0.0, m.width, m.height);
     if !m.pane_beside {
-        // a dark, lightly blurred scrim over the page, and a click on it puts the pane away
-        scene.backdrop(Backdrop::blur(full, 6.0).opacity(open));
+        // dark scrim without expensive full-screen blur, letting the pane's frosted glass carry the depth
         scene.fill(full, 0.0, Color::BLACK.with_alpha(0.52 * open));
         ui.render(scene, text_system, div().id(id("pane-scrim")), full);
-    }
-    let rect = Rect::new(m.width - m.pane_w * open, 0.0, m.pane_w, m.height);
-    if !m.pane_beside {
-        scene.soft(rect.translate(-20.0, 0.0), 0.0, 30.0, Color::BLACK.with_alpha(0.72 * open));
     }
 
     let tab = shell.shown_pane;
     let header = row()
         .justify_between()
+        .align_center()
         .pad(header_top(shell.mac), 14.0, 10.0, 14.0)
         .child(
             row()
-                .gap(3.0)
+                .gap(4.0)
                 .p(3.0)
                 .radius(999.0)
-                .bg(Color::WHITE.with_alpha(0.06))
+                .bg(SURFACE)
+                .stroke(1.0, BORDER_SUBTLE)
                 .child(tab_button(ui, id("pane-tab-queue"), "queue", tab == PaneTab::Queue))
                 .child(tab_button(ui, id("pane-tab-lyrics"), "lyrics", tab == PaneTab::Lyrics)),
         )
@@ -70,10 +70,19 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .child_opt((tab == PaneTab::Lyrics && shell.current.is_some()).then(|| super::lyrics_menu::chip(ui, id("pane-lyrics-src"), source_name(shell)))),
         )
         .child(body);
-    let pane = col()
-        .bg(PANEL)
-        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w(1.0).bg(Color::WHITE.with_alpha(0.04)))
-        .child(inner);
+    let mut pane = col().w_full().h_full().radius(PANEL_RADIUS).clip().child(inner);
+    if m.pane_beside {
+        pane = pane.bg(PANEL).stroke(1.0, BORDER_SUBTLE);
+    } else {
+        let glass_on = blur_enabled(&shell.settings);
+        if glass_on {
+            pane = pane.glass(GLASS_BLUR, GLASS_SATURATION);
+        }
+        pane = pane
+            .bg(if glass_on { GLASS_TINT } else { PANEL })
+            .stroke(1.0, BORDER_GLASS)
+            .shadow(0.0, 24.0, Color::BLACK.with_alpha(0.55 * open));
+    }
     ui.render(scene, text_system, pane, rect);
 }
 
@@ -85,22 +94,23 @@ fn tab_button<'a>(ui: &mut Ui, me: Id, name: &'static str, active: bool) -> El<'
         .size(30.0, 26.0)
         .radius(13.0)
         .center()
-        .bg(if active { SWITCH_ON } else { Color::WHITE.with_alpha(0.08 * h) })
-        .child(icon(name, 14.0, Color::WHITE.with_alpha(TEXT_SECONDARY.a + (1.0 - TEXT_SECONDARY.a) * lit)))
+        .bg(if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) })
+        .child(icon(name, 14.0, TEXT_SECONDARY.lerp(TEXT, lit)))
 }
 
 fn close_button<'a>(ui: &mut Ui) -> El<'a> {
     let me = id("pane-close");
     let h = hover(ui, me);
-    let s = bounce(ui, me, 1.0, 0.9);
+    let s = bounce(ui, me, 1.0, 0.92);
     row()
         .id(me)
-        .size(28.0, 28.0)
-        .radius(14.0)
+        .size(32.0, 32.0)
+        .radius(16.0)
         .center()
-        .bg(Color::WHITE.with_alpha(0.1 * h))
+        .bg(SURFACE.lerp(SURFACE_HOVER, h))
+        .stroke(1.0, BORDER_SUBTLE)
         .scale(s)
-        .child(icon("close", 14.0, Color::WHITE.with_alpha(TEXT_SECONDARY.a + (1.0 - TEXT_SECONDARY.a) * h)))
+        .child(icon("close", 13.5, TEXT_SECONDARY.lerp(TEXT, h)))
 }
 
 // the name on the source chip, the source in use or what's happening
@@ -204,9 +214,9 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     list
 }
 
-// windows and linux place their window controls in the top-right corner, so keep the pane header below them
+// windows and linux place their window controls in the top-right corner, so keep the docked pane header well below them
 fn header_top(mac: bool) -> f32 {
-    if mac || crate::system::MOBILE { 16.0 } else { super::window_controls::BOTTOM + 8.0 }
+    if mac || crate::system::MOBILE { 14.0 } else { (super::window_controls::BOTTOM - OUTER_GAP + 30.0).max(14.0) }
 }
 
 #[cfg(test)]
@@ -215,7 +225,7 @@ mod tests {
 
     #[test]
     fn non_mac_pane_header_clears_window_controls() {
-        assert_eq!(header_top(true), 16.0);
-        assert!(header_top(false) > super::super::window_controls::BOTTOM);
+        assert_eq!(header_top(true), 14.0);
+        assert!(OUTER_GAP + header_top(false) >= super::super::window_controls::BOTTOM + 24.0);
     }
 }

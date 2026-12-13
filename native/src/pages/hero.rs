@@ -1,21 +1,19 @@
-// the home hero carousel, full bleed covers, feathered wipe transitions, a scroll away zoom and the gacha reel
+// the home hero frameless full-bleed ambient banner, dissolving softly into PANEL behind the shelves below
 
 use super::shelves::Frame;
 use super::Covers;
-use crate::gfx::{Backdrop, Color, Fill, ImageId, Layer, Mask, Rect, Scene};
-use crate::theme::{bold, SURFACE, TEXT};
+use crate::gfx::{Color, Fill, ImageId, Rect};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
 use crate::widgets::{bounce, hover};
 use mochy_core::youtube::models::{FeedSection, HomePage, SongItem, YTItem};
 use std::collections::HashSet;
 
-// slide timing and feather width
-const SLIDE_SECS: f32 = 1.15;
-const FEATHER_FRAC: f32 = 0.55;
+// ambient bleed height extending past Hero's layout bottom behind the Recently played heading
+const BLEED_H: f32 = 84.0;
 
-// every hero cover is fetched once at this 16 by 9 size and cropped as it's drawn, so a hero that changes width (the pane sliding in) never refetches or stretches
-const ART_W: f32 = 1280.0;
-const ART_H: f32 = 720.0;
+// slide timing
+const SLIDE_SECS: f32 = 0.42;
 const AUTO_TURN_SECS: f32 = 5.5;
 const GACHA_AUTO_TURN_SECS: f32 = 11.0;
 
@@ -62,8 +60,6 @@ enum CardKind {
 }
 
 struct Slide {
-    from: usize,
-    to: usize,
     forward: bool,
     started: f32,
 }
@@ -259,7 +255,7 @@ impl Hero {
     }
 
     pub fn height(viewport_h: f32) -> f32 {
-        (viewport_h * 0.76).clamp(490.0, 760.0)
+        (viewport_h * 0.36).clamp(260.0, 320.0)
     }
 
     // rebuilds the carousel cards whenever the home feed, your listening or the currently playing song changes
@@ -335,6 +331,16 @@ impl Hero {
             }
         }
 
+        if ui.clicked(id("hero-quick-gacha")) {
+            if let Some(gacha_idx) = self.cards.iter().position(|c| c.kind == CardKind::Gacha) {
+                self.go_to(gacha_idx, now);
+                if let Some(fallback) = self.gacha.start_roll(&self.pool, now) {
+                    action = HeroAction::Play(fallback);
+                }
+                self.last_turn = now;
+            }
+        }
+
         // one card per swipe gesture so trackpad momentum never double turns the hero
         let over_hero = ui.pointer_in(id("home-hero"));
         self.handle_swipe(over_hero, ui.input.raw_scroll_x(), ui.input.raw_scroll_y(), now);
@@ -398,7 +404,7 @@ impl Hero {
             return;
         }
         let to = ((self.index as isize + delta).rem_euclid(count as isize)) as usize;
-        self.transition(self.index, to, delta > 0, now);
+        self.transition(to, delta > 0, now);
     }
 
     pub fn go_to(&mut self, to: usize, now: f32) {
@@ -409,13 +415,13 @@ impl Hero {
         if self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha) && self.gacha.rolling() {
             return;
         }
-        self.transition(self.index, to, to > self.index, now);
+        self.transition(to, to > self.index, now);
     }
 
-    fn transition(&mut self, from: usize, to: usize, forward: bool, now: f32) {
+    fn transition(&mut self, to: usize, forward: bool, now: f32) {
         self.index = to;
         self.shown_id = self.cards.get(to).map(|c| c.id.clone());
-        self.slide = Some(Slide { from, to, forward, started: now });
+        self.slide = Some(Slide { forward, started: now });
         self.last_turn = now;
     }
 
@@ -424,7 +430,7 @@ impl Hero {
         self.cards.get(self.index).and_then(|c| c.thumbnail.as_deref())
     }
 
-    // true while the hero itself is continuously animating (a slide or the live gacha field on screen)
+    // true while the hero itself is continuously animating (a slide or an active gacha spin)
     pub fn is_animating(&self, scroll_y: f32, viewport_h: f32) -> bool {
         let p = (scroll_y / Self::height(viewport_h).max(1.0)).clamp(0.0, 1.0);
         if p >= 0.99 {
@@ -433,7 +439,7 @@ impl Hero {
         if self.slide.is_some() {
             return true;
         }
-        self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha)
+        self.cards.get(self.index).is_some_and(|c| c.kind == CardKind::Gacha) && (self.gacha.rolling() || self.gacha.burst > 0.0)
     }
 
     // seconds until the hero wants to auto-advance to the next card, when idle near the top
@@ -450,7 +456,7 @@ impl Hero {
         Some((self.last_turn + delay - now).max(0.0))
     }
 
-    // builds the full-bleed hero banner element, with scroll-away zoom, feathered transitions, and pager dots
+    // frameless full-bleed ambient banner: blurred cover + brightness-clamped color bleed + feathered right artwork
     pub fn view<'a>(
         &self,
         ui: &mut Ui,
@@ -463,207 +469,248 @@ impl Hero {
         time: f32,
     ) -> El<'a> {
         let hero_h = Self::height(viewport_h);
-        let p = (scroll_y / hero_h.max(1.0)).clamp(0.0, 1.0);
-        // once scrolled completely offscreen, keep layout height without burning any gpu passes
-        if p >= 0.99 {
-            return div().w_full().h(hero_h).no_shrink().bg(Color::BLACK);
+        if scroll_y >= hero_h + BLEED_H {
+            return div().w_full().h(hero_h).no_shrink();
         }
 
-        let (cover_req_w, cover_req_h) = (ART_W, ART_H);
-        // pre-warm adjacent hero covers so slides never flash blank
+        let base_bg = if crate::system::MOBILE { BG } else { PANEL };
+        let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
+        let art_h = hero_h + 44.0;
+        let art_w = (frame.width * 0.48).min(art_h * 1.55).min(600.0).max(frame.width * 0.44);
+        let cover_side = art_w.max(art_h);
+        let top_pad = if frame.top > 44.0 { frame.top } else { 36.0 };
+
+        // pre-warm adjacent hero covers (as square 1:1 textures) and soft blur textures so slides never flash blank
         if self.cards.len() > 1 {
             for step in [1isize, -1isize] {
                 let idx = ((self.index as isize + step).rem_euclid(self.cards.len() as isize)) as usize;
-                if let Some(url) = self.cards.get(idx).and_then(|c| c.thumbnail.as_deref()) {
-                    covers.get(url, cover_req_w, cover_req_h);
-                    covers.haze(url);
+                if let Some(card) = self.cards.get(idx) {
+                    if card.kind == CardKind::Gacha {
+                        for s in self.gacha.candidates.iter().take(6) {
+                            covers.get(&s.thumbnail, 160.0, 160.0);
+                        }
+                    } else if let Some(url) = card.thumbnail.as_deref() {
+                        covers.get(url, cover_side, cover_side);
+                        let _ = covers.images.soft(covers.backend, url);
+                    }
                 }
             }
         }
-
-        let zoom = 1.0 + p * 0.22;
-        let ty = p * hero_h * 0.18;
-        let soft = smoothstep(0.08, 0.55, p);
-        let shell_op = 1.0 - smoothstep(0.22, 0.88, p);
-        let dim_op = 0.28 * p;
-
-        // resolve textures for active (and outgoing, if sliding) cards before handing them to the paint closure
-        let slide_info = self.slide.as_ref().map(|s| {
-            let t = ((time - s.started) / SLIDE_SECS).clamp(0.0, 1.0);
-            (s.from, s.to, s.forward, hero_ease(t))
-        });
 
         let active_idx = self.index;
-        let active_page = self.prepare_page(active_idx, covers, cover_req_w, cover_req_h);
-        let outgoing_page = slide_info.and_then(|(from, _, _, _)| self.prepare_page(from, covers, cover_req_w, cover_req_h));
+        let Some(card) = self.cards.get(active_idx) else {
+            return div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg);
+        };
 
-        // paints the stage behind the text, covers, soft edge blur, gacha reel, feathered wipe, scrim and scroll dim
-        let stage = paint(move |painter, rect| {
-            painter.scene.push_clip(rect, 0.0);
-            if shell_op > 0.001 {
-                if shell_op < 1.0 {
-                    painter.scene.push_opacity(shell_op);
-                }
-                if p > 0.001 {
-                    // zoom grows from the words' corner so the title stays anchored on screen
-                    painter.scene.push_transform(zoom, (rect.x + rect.w * 0.18, rect.y + rect.h * 0.82), (0.0, ty));
-                }
+        let slide_ease = self.slide.as_ref().map(|s| {
+            let t = ((time - s.started) / SLIDE_SECS).clamp(0.0, 1.0);
+            (s.forward, hero_ease(t))
+        });
+        let (slide_op, slide_dx) = match slide_ease {
+            Some((forward, u)) => (u, (if forward { 12.0 } else { -12.0 }) * (1.0 - u)),
+            None => (1.0, 0.0),
+        };
 
-                // softens when scrolled away by fading the blurred copy over the cover, instead of blurring the hero live
-                let veil = if soft > 0.02 { soft * 0.85 } else { 0.0 };
-                let covers_only = matches!((&outgoing_page, active_page.as_ref()), (Some(PreparedMedia::Cover(..)), Some(PreparedMedia::Cover(..))));
-                if let (true, Some((_, _, forward, u)), Some(PreparedMedia::Cover(out_sharp, out_haze)), Some(PreparedMedia::Cover(in_sharp, in_haze))) = (covers_only, slide_info, outgoing_page.as_ref(), active_page.as_ref()) {
-                    // two covers, the incoming one fades in through a ramp on its own quads and the scrim goes on once over both, so a slide costs no blur and no layer
-                    let dir = if forward { 1.0 } else { -1.0 };
-                    let feather = rect.w * FEATHER_FRAC;
-                    let travel = rect.w + feather;
-                    let edge = if forward { rect.right() - travel * u } else { rect.x + travel * u };
-                    let wipe = ((edge, rect.y), (edge + dir * feather, rect.y));
-                    paint_cover(painter, rect, (*out_sharp, *out_haze), -dir * rect.w * 0.16 * u, 1.0 + 0.22 * u, None, veil);
-                    paint_cover(painter, rect, (*in_sharp, *in_haze), dir * rect.w * 0.16 * (1.0 - u), 1.0 + 0.22 * (1.0 - u), Some(wipe), veil);
-                    paint_hero_scrim(painter.scene, rect);
-                } else if let (Some((_, _, forward, u)), Some(out_p), Some(in_p)) = (slide_info, outgoing_page, active_page.as_ref()) {
-                    let dir = if forward { 1.0 } else { -1.0 };
-                    // outgoing cover drifts away and zooms gently
-                    paint_hero_media(painter, rect, &out_p, -dir * rect.w * 0.16 * u, 1.0 + 0.22 * u, time, veil);
-                    // incoming page wipes in through a wide feathered horizontal mask
-                    let feather = rect.w * FEATHER_FRAC;
-                    let travel = rect.w + feather;
-                    let edge = if forward { rect.right() - travel * u } else { rect.x + travel * u };
-                    let mask = if forward {
-                        Mask::linear((edge, rect.y), (edge + feather, rect.y), 0.0, 1.0)
-                    } else {
-                        Mask::linear((edge, rect.y), (edge - feather, rect.y), 0.0, 1.0)
-                    };
-                    painter.scene.push_layer(Layer::new(rect).mask(mask));
-                    paint_hero_media(painter, rect, in_p, dir * rect.w * 0.16 * (1.0 - u), 1.0 + 0.22 * (1.0 - u), time, veil);
-                    painter.scene.pop_layer();
-                } else if let Some(in_p) = active_page.as_ref() {
-                    paint_hero_media(painter, rect, in_p, 0.0, 1.0, time, veil);
-                } else {
-                    // quiet fallback while the feed is loading
-                    painter.scene.fill(rect, 0.0, Fill::Linear { from: (rect.x, rect.y), to: (rect.x, rect.bottom()), start: Color::WHITE.with_alpha(0.06), end: Color::TRANSPARENT });
-                }
+        let gacha_covers: Vec<Option<ImageId>> = if card.kind == CardKind::Gacha {
+            self.gacha.candidates.iter().map(|s| covers.get(&s.thumbnail, 160.0, 160.0)).collect()
+        } else {
+            Vec::new()
+        };
 
-                // the gacha field has no blurred copy, so it still softens with one full-strength blur faded in
-                if veil > 0.0 && matches!(active_page.as_ref(), Some(PreparedMedia::Gacha { .. })) {
-                    painter.scene.backdrop(Backdrop::blur(rect, 28.0).opacity(veil));
-                }
-                if dim_op > 0.001 {
-                    painter.scene.fill(rect, 0.0, Color::BLACK.with_alpha(dim_op));
-                }
-
-                if p > 0.001 {
-                    painter.scene.pop_transform();
-                }
-                if shell_op < 1.0 {
-                    painter.scene.pop_opacity();
-                }
+        let gacha_cover_url = if card.kind == CardKind::Gacha && !self.gacha.candidates.is_empty() {
+            let idx = (self.gacha.reel.round() as i32).rem_euclid(self.gacha.candidates.len() as i32) as usize;
+            self.gacha.candidates.get(idx).map(|s| s.thumbnail.as_str())
+        } else {
+            None
+        };
+        let cover_url = match card.kind {
+            CardKind::Gacha => gacha_cover_url,
+            CardKind::Greeting | CardKind::Regular => card.thumbnail.as_deref(),
+        };
+        let soft_bg = cover_url.and_then(|u| covers.images.soft(covers.backend, u));
+        let glare = cover_url.map_or(0.0, |u| covers.images.glare(u));
+        let right_cover = if card.kind != CardKind::Gacha {
+            cover_url.and_then(|u| covers.get(u, cover_side, cover_side))
+        } else {
+            None
+        };
+        let tint = match card.kind {
+            CardKind::Gacha => {
+                let (light, _) = gacha_tint(&self.gacha, covers);
+                banner_ambient_tint(light)
             }
+            CardKind::Greeting | CardKind::Regular => cover_url
+                .map(|url| hero_cover_tint(url, covers))
+                .unwrap_or(Color::hex(0x282832)),
+        };
 
-            // anchored black fade along the foot so scrolling never exposes a seam above the shelves
-            let fade = Rect::new(rect.x, rect.bottom() - 96.0, rect.w, 96.0);
-            painter.scene.fill(fade, 0.0, Fill::Linear { from: (fade.x, fade.y), to: (fade.x, fade.bottom()), start: Color::TRANSPARENT, end: Color::BLACK });
-            painter.scene.pop_clip();
-        })
-        .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        let ambient_layer = paint(move |painter, rect| {
+            // 1. base cover color wash across the full-bleed banner and 72px overflow bleed
+            painter.scene.fill(
+                rect,
+                0.0,
+                Fill::Linear {
+                    from: (rect.x, rect.y),
+                    to: (rect.x, rect.bottom()),
+                    start: tint.with_alpha(0.58),
+                    end: Color::TRANSPARENT,
+                },
+            );
+            painter.scene.fill(
+                rect,
+                0.0,
+                Fill::Radial {
+                    center: (rect.right() - art_w * 0.45, rect.y + hero_h * 0.45),
+                    radius: (rect.w * 0.65, rect.h * 0.95),
+                    inner: tint.with_alpha(0.32),
+                    outer: Color::TRANSPARENT,
+                    eased: true,
+                },
+            );
 
-        // passive sensor lets hero swipes and hover pause work without blocking window dragging across the top bar
-        let mut container = div().sensor(id("home-hero")).w_full().h(hero_h).no_shrink().bg(Color::BLACK).clip().child(stage);
-
-        // clickable gacha reel hitbox on the right half when gacha is settled
-        if self.cards.get(active_idx).is_some_and(|c| c.kind == CardKind::Gacha) && slide_info.is_none() {
-            container = container.child(div().id(id("hero-gacha-reel")).absolute(Some(hero_h * 0.14), Some(20.0), Some(hero_h * 0.22), Some(frame.width * 0.56)));
-        }
-
-        if shell_op > 0.01 {
-            if let Some((from, _, forward, u)) = slide_info {
-                let dir = if forward { 1.0 } else { -1.0 };
-                if let Some(out_card) = self.cards.get(from) {
-                    container = container.child(
-                        self.text_overlay(ui, covers, out_card, frame, current, playing, false)
-                            .opacity(shell_op)
-                            .offset(-dir * frame.width * u, ty),
-                    );
-                }
-                if let Some(in_card) = self.cards.get(active_idx) {
-                    container = container.child(
-                        self.text_overlay(ui, covers, in_card, frame, current, playing, true)
-                            .opacity(shell_op)
-                            .offset(dir * frame.width * (1.0 - u), ty),
-                    );
-                }
-            } else if let Some(card) = self.cards.get(active_idx) {
-                container = container.child(
-                    self.text_overlay(ui, covers, card, frame, current, playing, true)
-                        .opacity(shell_op)
-                        .offset(0.0, ty),
+            // 2. magnified soft-blurred cover backdrop fading vertically into the page
+            if let Some(soft) = soft_bg {
+                painter.scene.image_uv_ramped(
+                    soft,
+                    rect,
+                    [0.12, 0.08, 0.88, 0.72],
+                    (0.46 - 0.16 * glare).max(0.18),
+                    [Some(((rect.x, rect.bottom()), (rect.x, rect.y + hero_h * 0.36))), None],
                 );
             }
-        }
-
-        // pager dots at bottom-right
-        if self.cards.len() > 1 && shell_op > 0.01 {
-            let mut dots = row().absolute(None, Some(frame.gutter), Some(86.0), None).gap(5.0).opacity(0.9 * shell_op);
-            for i in 0..self.cards.len() {
-                let dot_id = id_at("hero-dot", i);
-                let active = i == self.index;
-                let w = ui.anim(id_at("hero-dot-w", i), if active { 18.0 } else { 6.0 }, 0.36, Curve::Ios);
-                let h = hover(ui, dot_id);
-                let alpha = if active { 0.94 } else { 0.36 + 0.3 * h };
-                dots = dots.child(div().id(dot_id).size(w, 6.0).radius(3.0).bg(Color::WHITE.with_alpha(alpha)));
+            if glare > 0.05 {
+                painter.scene.fill(
+                    rect,
+                    0.0,
+                    Fill::Linear {
+                        from: (rect.x, rect.y),
+                        to: (rect.x, rect.bottom()),
+                        start: base_bg.with_alpha(0.26 * glare),
+                        end: Color::TRANSPARENT,
+                    },
+                );
             }
-            container = container.child(dots);
-        }
 
-        container
-    }
+            // 3. right-side feathered cover artwork anchored at the top so portraits never lose heads
+            if let Some(tex) = right_cover {
+                let art_rect = Rect::new(rect.right() - art_w, rect.y, art_w, art_h.min(rect.h));
+                let a = art_rect.w / art_rect.h.max(1.0);
+                let uv = if a >= 1.0 {
+                    let v_span = (1.0 / a).clamp(0.4, 1.0);
+                    [0.0, 0.0, 1.0, v_span]
+                } else {
+                    let u_span = a.clamp(0.4, 1.0);
+                    [0.5 - u_span * 0.5, 0.0, 0.5 + u_span * 0.5, 1.0]
+                };
+                painter.scene.image_uv_ramped(
+                    tex,
+                    art_rect,
+                    uv,
+                    (0.94 - 0.12 * glare) * slide_op,
+                    [
+                        Some(((art_rect.x, art_rect.y), (art_rect.x + art_rect.w * 0.36, art_rect.y))),
+                        Some(((art_rect.x, art_rect.bottom()), (art_rect.x, art_rect.bottom() - art_rect.h * 0.38))),
+                    ],
+                );
+            }
 
-    fn prepare_page(&self, idx: usize, covers: &mut Covers<'_>, w: f32, h: f32) -> Option<PreparedMedia> {
-        let card = self.cards.get(idx)?;
-        match card.kind {
-            CardKind::Gacha => {
-                let reel_items: Vec<Option<ImageId>> = self
-                    .gacha
-                    .candidates
-                    .iter()
-                    .map(|s| covers.get(&s.thumbnail, 220.0, 220.0))
-                    .collect();
-                let (light, deep) = gacha_tint(&self.gacha, covers);
-                Some(PreparedMedia::Gacha {
-                    covers: reel_items,
-                    reel: self.gacha.reel,
-                    speed: self.gacha.speed,
-                    kick: self.gacha.kick,
-                    burst: self.gacha.burst,
-                    pop: self.gacha.pop,
-                    light,
-                    deep,
-                })
-            }
-            CardKind::Greeting | CardKind::Regular => {
-                let img = card.thumbnail.as_deref().and_then(|url| covers.get(url, w, h));
-                let haze = card.thumbnail.as_deref().and_then(|url| covers.haze(url));
-                Some(PreparedMedia::Cover(img, haze))
-            }
-        }
+            // 4. left-to-right readability scrim behind Hello / metadata / CTA pills
+            painter.scene.fill(
+                rect,
+                0.0,
+                Fill::Linear {
+                    from: (rect.x, rect.y),
+                    to: (rect.x + rect.w * 0.72, rect.y),
+                    start: Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, (0.72 + 0.06 * glare).min(0.80)),
+                    end: Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, (0.10 + 0.06 * glare).min(0.18)),
+                },
+            );
+
+            // 5. two-stage smooth bottom-to-top dissolve ending cleanly at PANEL (#101012)
+            painter.scene.fill(
+                rect,
+                0.0,
+                Fill::Linear {
+                    from: (rect.x, rect.y + hero_h * 0.26),
+                    to: (rect.x, rect.bottom()),
+                    start: Color::TRANSPARENT,
+                    end: base_bg.with_alpha(0.42),
+                },
+            );
+            painter.scene.fill(
+                rect,
+                0.0,
+                Fill::Linear {
+                    from: (rect.x, rect.y + hero_h * 0.58),
+                    to: (rect.x, rect.bottom()),
+                    start: Color::TRANSPARENT,
+                    end: base_bg,
+                },
+            );
+        })
+        .absolute(Some(0.0), Some(0.0), Some(-BLEED_H), Some(0.0));
+
+        let gacha_side = (hero_h - top_pad - 24.0).clamp(140.0, 200.0);
+        let right_slot = if card.kind == CardKind::Gacha {
+            let reel = self.gacha.reel;
+            let speed = self.gacha.speed;
+            let kick = self.gacha.kick;
+            let burst = self.gacha.burst;
+            let pop = self.gacha.pop;
+            div()
+                .id(id("hero-gacha-reel"))
+                .size(gacha_side, gacha_side)
+                .no_shrink()
+                .radius(14.0)
+                .bg(Color::rgba(18.0 / 255.0, 18.0 / 255.0, 21.0 / 255.0, 0.85))
+                .clip()
+                .child(
+                    paint(move |painter, rect| {
+                        painter.scene.push_clip(rect, 14.0);
+                        paint_gacha_reel_compact(painter, rect, &gacha_covers, reel, speed, kick, burst, pop);
+                        painter.scene.pop_clip();
+                    })
+                    .w_full()
+                    .h_full(),
+                )
+        } else if usable >= 520.0 {
+            div().w((art_w * 0.62).max(120.0)).h(1.0).no_shrink()
+        } else {
+            div().w(0.0).h(0.0).no_shrink()
+        };
+
+        let left_col = self.left_column(ui, covers, card, usable, current, playing);
+        let body = row()
+            .w_full()
+            .h_full()
+            .align_center()
+            .gap(16.0)
+            .pad(top_pad, frame.gutter, 28.0, frame.content_x)
+            .opacity(slide_op)
+            .offset(slide_dx, 0.0)
+            .child(left_col)
+            .child(right_slot);
+
+        div()
+            .sensor(id("home-hero"))
+            .w_full()
+            .h(hero_h)
+            .no_shrink()
+            .child(ambient_layer)
+            .child(body)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_overlay<'a>(
+    fn left_column<'a>(
         &self,
         ui: &mut Ui,
         covers: &mut Covers<'_>,
         card: &HeroCard,
-        frame: &Frame,
+        usable: f32,
         current: Option<&SongItem>,
         playing: bool,
-        interactive: bool,
     ) -> El<'a> {
-        let title_size = (frame.width * 0.032).clamp(26.0, 38.0);
-        let sub_size = (frame.width * 0.019).clamp(17.0, 23.0);
-        let max_w = (frame.width * 0.8).min(720.0);
-
+        let title_size = (usable * 0.030).clamp(26.0, 36.0);
         let is_gacha = card.kind == CardKind::Gacha;
         let is_greeting = card.kind == CardKind::Greeting;
 
@@ -673,10 +720,9 @@ impl Hero {
                 Some(res) if !rolling => {
                     let res_playing = playing && current.is_some_and(|c| c.id == res.id);
                     let lbl = if res_playing { "Now playing" } else { "You got" };
-                    let t = format_song_title(res);
-                    (lbl.to_string(), None, t, res_playing)
+                    (lbl.to_string(), None, format_song_title(res), res_playing)
                 }
-                _ => ("Gacha here!".to_string(), None, crate::i18n::tr_str("Random plays").to_string(), false),
+                _ => ("Quick mix".to_string(), None, crate::i18n::tr_str("Random plays").to_string(), false),
             }
         } else {
             let is_playing = playing && card.song.as_ref().is_some_and(|s| current.is_some_and(|c| c.id == s.id));
@@ -686,40 +732,43 @@ impl Hero {
         };
 
         let label_cover_img = if !card_playing {
-            card.label_cover.as_deref().and_then(|url| covers.get(url, 24.0, 24.0))
+            card.label_cover.as_deref().and_then(|url| covers.get(url, 20.0, 20.0))
         } else {
             None
         };
 
-        let label_line = if is_greeting {
-            let mut r = row().gap(7.0).margin(4.0, 0.0, 0.0, 0.0);
-            r = r.child(text(crate::i18n::tr(reason.into()), bold(sub_size, Color::WHITE.with_alpha(0.6)).tracking(-0.05).lines(1)));
+        let eyebrow = if is_greeting {
+            let mut line = row().w_full().min_w(0.0).gap(6.0).align_center();
+            line = line.child(text(crate::i18n::tr(reason.into()), font(14.0, TEXT_SECONDARY).lines(1)).no_shrink());
             if let Some(sub) = subject {
-                r = r.child(text(sub, bold(sub_size, Color::WHITE.with_alpha(0.6)).tracking(-0.05).lines(1)));
+                line = line.child(text(sub, font(14.0, TEXT).lines(1)).grow(1.0).min_w(0.0));
             }
-            r
+            line
         } else {
-            let mut r = row().gap(7.0).margin(0.0, 0.0, 5.0, 0.0);
-            r = r.child(text(crate::i18n::tr(reason.into()), bold(15.0, Color::WHITE.with_alpha(0.72)).tracking(-0.04).lines(1)));
+            let mut line = row().w_full().min_w(0.0).gap(6.0).align_center();
+            line = line.child(text(crate::i18n::tr(reason.into()), font(13.0, TEXT_SECONDARY).lines(1)).no_shrink());
             if let Some(img) = label_cover_img {
-                let rad = if card.round_label_cover { 9.5 } else { 5.0 };
-                r = r.child(image(img).size(19.0, 19.0).radius(rad));
+                let rad = if card.round_label_cover { 9.0 } else { 4.0 };
+                line = line.child(image(img).size(18.0, 18.0).radius(rad).no_shrink());
             }
             if let Some(sub) = subject {
-                r = r.child(text(sub, bold(15.0, Color::WHITE.with_alpha(0.9)).tracking(-0.04).lines(1)));
+                line = line.child(text(sub, font(13.0, TEXT).lines(1)).grow(1.0).min_w(0.0));
             }
-            r
+            line
         };
 
-        // the greeting is the app's own words, every other title is a song's or a page's
-        let title = if is_greeting { crate::i18n::tr(title.into()).into_owned() } else { title };
-        let title_el = text(title, bold(title_size, TEXT).tracking(-0.05).line_height(1.06).lines(2));
+        let title_str = if is_greeting { crate::i18n::tr(title.into()).into_owned() } else { title };
+        let title_el = text(title_str, bold(title_size, TEXT).line_height(1.12).lines(2));
+        let top_block = if is_greeting {
+            col().min_w(0.0).gap(6.0).child(title_el).child(eyebrow)
+        } else {
+            col().min_w(0.0).gap(6.0).child(eyebrow).child(title_el)
+        };
 
-        // frosted white pill button matching .hero-pill-btn
         let opens_page = !is_gacha && card.song.is_none();
         let rolling = is_gacha && self.gacha.rolling();
         let (lead_icon, btn_word, trail_icon) = if is_gacha {
-            (Some("sparkles"), if rolling { "rolling!!" } else { "roll!!" }, None)
+            (Some("sparkles"), if rolling { "Rolling..." } else { "Roll" }, None)
         } else if opens_page {
             (None, "View", Some("arrowRight"))
         } else if card_playing {
@@ -727,258 +776,187 @@ impl Hero {
         } else {
             (Some("play"), "Play", None)
         };
-        let ink = Color::hex(0x2f2f2f);
-        let mut pill = row()
-            .self_start()
-            .h(35.0)
-            .pad(0.0, 18.0, 0.0, 17.0)
-            .gap(8.0)
-            .radius(17.5)
-            .margin(14.0, 0.0, 0.0, 0.0)
-            .shadow(6.0, 20.0, Color::BLACK.with_alpha(0.3));
-        if interactive {
+
+        let mut actions = row().w_full().align_center().gap(8.0);
+        if is_gacha || card.song.is_some() || card.thumbnail.is_some() {
             let cta_id = id("hero-cta");
             let h = hover(ui, cta_id);
-            let press = bounce(ui, cta_id, 1.03, 0.93);
-            pill = pill
+            let press = bounce(ui, cta_id, 1.0, 0.94);
+            let mut pill = row()
                 .id(cta_id)
-                .glass(14.0, 1.3)
-                .bg(Color::WHITE.with_alpha(if rolling { 0.56 } else { 0.68 + 0.16 * h }))
+                .h(38.0)
+                .px(20.0)
+                .gap(7.0)
+                .radius(19.0)
+                .align_center()
+                .no_shrink()
+                .bg(ACCENT.with_alpha(if rolling { 0.70 } else { 0.92 + 0.08 * h }))
                 .scale(if rolling { 1.0 } else { press });
-        } else {
-            pill = pill.bg(Color::WHITE.with_alpha(0.68));
-        }
-        if let Some(name) = lead_icon {
-            pill = pill.child(icon(name, if is_gacha { 16.0 } else { 12.0 }, ink));
-        }
-        pill = pill.child(text(btn_word, bold(14.5, ink).tracking(-0.04).lines(1)));
-        if let Some(name) = trail_icon {
-            pill = pill.child(icon(name, 14.0, ink));
-        }
-
-        let mut stack = col().max_w(max_w);
-        if is_greeting {
-            stack = stack.child(title_el).child(label_line);
-        } else {
-            stack = stack.child(label_line).child(title_el);
-        }
-        if is_gacha || card.song.is_some() || card.thumbnail.is_some() {
-            stack = stack.child(pill);
+            if let Some(name) = lead_icon {
+                pill = pill.child(icon(name, 13.0, ACCENT_INK));
+            }
+            pill = pill.child(text(btn_word, bold(13.5, ACCENT_INK).lines(1)));
+            if let Some(name) = trail_icon {
+                pill = pill.child(icon(name, 13.0, ACCENT_INK));
+            }
+            actions = actions.child(pill);
         }
 
-        div()
-            .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .flex_col()
-            .pad(0.0, frame.gutter, 78.0, frame.content_x)
-            .child(div().grow(1.0))
-            .child(stack)
+        let has_gacha = self.cards.iter().any(|c| c.kind == CardKind::Gacha);
+        if !is_gacha && has_gacha && usable >= 520.0 {
+            let qid = id("hero-quick-gacha");
+            let qh = hover(ui, qid);
+            let qp = bounce(ui, qid, 1.0, 0.95);
+            actions = actions.child(
+                row()
+                    .id(qid)
+                    .h(38.0)
+                    .px(16.0)
+                    .gap(6.0)
+                    .radius(19.0)
+                    .align_center()
+                    .no_shrink()
+                    .bg(Color::rgba(24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0, 0.78 + 0.18 * qh))
+                    .stroke(1.0, Color::WHITE.with_alpha(0.12))
+                    .scale(qp)
+                    .child(icon("sparkles", 13.5, TEXT_SECONDARY.lerp(TEXT, qh)))
+                    .child(text("Quick mix", bold(13.0, TEXT).lines(1))),
+            );
+        }
+
+        if self.cards.len() > 1 {
+            let mut dots = row().gap(5.0).align_center().no_shrink().margin(0.0, 0.0, 0.0, 8.0);
+            for i in 0..self.cards.len() {
+                let dot_id = id_at("hero-dot", i);
+                let active = i == self.index;
+                let w = ui.anim(id_at("hero-dot-w", i), if active { 18.0 } else { 6.0 }, 0.30, Curve::Ios);
+                let h = hover(ui, dot_id);
+                let alpha = if active { 0.94 } else { 0.32 + 0.3 * h };
+                dots = dots.child(div().id(dot_id).size(w, 6.0).radius(3.0).bg(Color::WHITE.with_alpha(alpha)));
+            }
+            actions = actions.child(dots);
+        }
+
+        col().grow(1.0).min_w(0.0).h_full().justify_between().child(top_block).child(actions)
     }
 }
 
-enum PreparedMedia {
-    // the sharp cover and its small blurred copy
-    Cover(Option<ImageId>, Option<ImageId>),
-    Gacha {
-        covers: Vec<Option<ImageId>>,
-        reel: f32,
-        speed: f32,
-        kick: f32,
-        burst: f32,
-        pop: f32,
-        light: [f32; 3],
-        deep: [f32; 3],
-    },
-}
-
-// a cover cropped to fit with its blurred copy faded over its lower stretch and over all of it by veil, moved by drift and zoom, and wipe fades the lot in from one side
-fn paint_cover(p: &mut Painter<'_>, rect: Rect, (sharp, haze): (Option<ImageId>, Option<ImageId>), drift_x: f32, zoom: f32, wipe: Option<((f32, f32), (f32, f32))>, veil: f32) {
-    let Some(sharp) = sharp else {
-        if wipe.is_none() {
-            p.scene.fill(rect, 0.0, Fill::Linear { from: (rect.x, rect.y), to: (rect.x, rect.bottom()), start: Color::rgba(0.14, 0.08, 0.16, 1.0), end: Color::BLACK });
-        }
-        return;
-    };
-    let (cx, cy) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    let moved = drift_x.abs() > 0.05 || (zoom - 1.0).abs() > 0.001;
-    if moved {
-        p.scene.push_transform(zoom, (cx, cy), (drift_x, 0.0));
-    }
-    // ramps are meant on the hero itself, so they're carried back through the move to stay put on screen
-    let local = |(x, y): (f32, f32)| (cx + (x - drift_x - cx) / zoom, cy + (y - cy) / zoom);
-    let wipe = wipe.map(|(a, b)| (local(a), local(b)));
-    let fit = cover_fit(rect, ART_W / ART_H);
-    p.scene.image_ramped(sharp, fit, 1.0, [wipe, None]);
-    if let Some(haze) = haze {
-        let edge = (local((rect.x, rect.bottom() - rect.h * 0.44)), local((rect.x, rect.bottom())));
-        p.scene.image_ramped(haze, fit, 1.0, [wipe, Some(edge)]);
-        if veil > 0.0 {
-            p.scene.image_ramped(haze, fit, veil, [wipe, None]);
-        }
-    }
-    if moved {
-        p.scene.pop_transform();
-    }
-}
-
-// the smallest rect of the picture's shape that covers the hero, centred on it like css object-fit cover, and the stage clips the rest
-fn cover_fit(rect: Rect, aspect: f32) -> Rect {
-    if rect.w / rect.h.max(1.0) > aspect {
-        let h = rect.w / aspect;
-        Rect::new(rect.x, rect.y + (rect.h - h) * 0.5, rect.w, h)
-    } else {
-        let w = rect.h * aspect;
-        Rect::new(rect.x + (rect.w - w) * 0.5, rect.y, w, rect.h)
-    }
-}
-
-// draws one hero card's stage, either a full bleed cover with edge blur and scrim, or the gacha colour field and drum reel
-fn paint_hero_media(p: &mut Painter<'_>, rect: Rect, media: &PreparedMedia, drift_x: f32, zoom: f32, time: f32, veil: f32) {
-    match media {
-        PreparedMedia::Cover(sharp, haze) => {
-            paint_cover(p, rect, (*sharp, *haze), drift_x, zoom, None, veil);
-            paint_hero_scrim(p.scene, rect);
-        }
-        PreparedMedia::Gacha { covers, reel, speed, kick, burst, pop, light, deep } => {
-            paint_gacha_field(p, rect, *light, *deep, *speed, *burst, time);
-            paint_gacha_reel(p, rect, covers, *reel, *speed, *kick, *burst, *pop);
-        }
-    }
-}
-
-// overlapping transparent-edge gradients so the dark scrim fades into pure black with zero horizontal seam
-fn paint_hero_scrim(scene: &mut Scene, rect: Rect) {
-    scene.fill(rect, 0.0, Color::BLACK.with_alpha(0.16));
-    let top_h = rect.h * 0.30;
-    scene.fill(
-        Rect::new(rect.x, rect.y, rect.w, top_h),
-        0.0,
-        Fill::Linear { from: (rect.x, rect.y), to: (rect.x, rect.y + top_h), start: Color::BLACK.with_alpha(0.46), end: Color::TRANSPARENT },
-    );
-    let mid_y = rect.y + rect.h * 0.34;
-    scene.fill(
-        Rect::new(rect.x, mid_y, rect.w, rect.bottom() - mid_y),
-        0.0,
-        Fill::Linear { from: (rect.x, mid_y), to: (rect.x, rect.bottom()), start: Color::TRANSPARENT, end: Color::BLACK.with_alpha(0.76) },
-    );
-    let low_y = rect.y + rect.h * 0.64;
-    scene.fill(
-        Rect::new(rect.x, low_y, rect.w, rect.bottom() - low_y),
-        0.0,
-        Fill::Linear { from: (rect.x, low_y), to: (rect.x, rect.bottom()), start: Color::TRANSPARENT, end: Color::BLACK },
-    );
-}
-
-// the moving colour field behind the gacha reel, a swaying wash, a wandering warm glow on the left, a breathing focus glow and a ring when you win
-fn paint_gacha_field(p: &mut Painter<'_>, rect: Rect, lit: [f32; 3], deep: [f32; 3], speed: f32, burst: f32, t: f32) {
-    let mix = |a: [f32; 3], b: [f32; 3], k: f32, alpha: f32| {
-        Color::rgba(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, alpha)
-    };
-    let sway = (t * 0.35).sin() * rect.w * 0.12;
-    p.scene.fill(
-        rect,
-        0.0,
-        Fill::Linear {
-            from: (rect.x + rect.w * 0.85 + sway, rect.y),
-            to: (rect.x + rect.w * 0.15 - sway, rect.bottom()),
-            start: mix(deep, lit, 0.55, 1.0),
-            end: Color::rgba(deep[0], deep[1], deep[2], 1.0),
-        },
-    );
-    // wandering warm glow under the left title
-    let wx = rect.x + rect.w * (0.18 + 0.08 * (t * 0.23).sin());
-    let wy = rect.y + rect.h * (0.55 + 0.1 * (t * 0.31 + 1.3).sin());
-    let wr = rect.w * 0.68;
-    p.scene.fill(
-        rect,
-        0.0,
-        Fill::Radial { center: (wx, wy), radius: (wr, wr), inner: Color::rgba(lit[0], lit[1], lit[2], 0.32), outer: Color::TRANSPARENT, eased: true },
-    );
-    // breathing and flaring glow behind the focused cover
-    let unit = rect.h / 527.0;
-    let focus = 221.0 * unit;
-    let focus_right = (rect.w + 28.0 * unit).min(rect.w * 0.8 + focus * 0.5);
-    let gx = rect.x + focus_right - focus * 0.5;
-    let gy = rect.y + 230.5 * unit + (t * 0.8).sin() * focus * 0.04;
-    let rush = (speed / 30.0).min(1.0);
-    let flare = if burst > 0.0 { (burst * std::f32::consts::PI).sin() * 0.55 } else { 0.0 };
-    let gr = focus * (1.1 + 0.05 * (t * 1.4).sin() + rush * 0.35 + flare);
-    p.scene.fill(
-        rect,
-        0.0,
-        Fill::Radial { center: (gx, gy), radius: (gr, gr), inner: Color::rgba(lit[0], lit[1], lit[2], (0.75 + rush * 0.2).min(1.0)), outer: Color::TRANSPARENT, eased: true },
-    );
-    if burst > 0.0 && burst < 1.0 {
-        let ring_r = focus * (0.55 + burst * 1.1);
-        let ring = Rect::new(gx - ring_r, rect.y + 230.5 * unit - ring_r, ring_r * 2.0, ring_r * 2.0);
-        let ring_color = mix(lit, [1.0, 1.0, 1.0], 0.5, (1.0 - burst) * 0.85);
-        p.scene.stroke(ring, ring_r, ((1.0 - burst) * 8.0 + 1.5).max(1.5), ring_color);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_gacha_reel(p: &mut Painter<'_>, rect: Rect, covers: &[Option<ImageId>], reel: f32, speed: f32, kick: f32, burst: f32, pop: f32) {
-    let unit = rect.h / 527.0;
-    let focus = 221.0 * unit;
-    let focus_right = (rect.w + 28.0 * unit).min(rect.w * 0.8 + focus * 0.5);
-    let center_x = rect.x + focus_right - focus * 0.5;
-    let center_y = rect.y + 230.5 * unit;
+fn paint_gacha_reel_compact(p: &mut Painter<'_>, rect: Rect, covers: &[Option<ImageId>], reel: f32, speed: f32, kick: f32, burst: f32, pop: f32) {
+    let unit = rect.h / 204.0;
+    let focus = 112.0 * unit;
+    let center_x = rect.x + rect.w * 0.56;
+    let center_y = rect.y + rect.h * 0.50;
     let count = covers.len();
 
     if count > 0 {
-        let stretch = 1.0 + (speed / 120.0).min(0.1);
-        // draw farthest slots first so the focused card sits cleanly on top
+        let stretch = 1.0 + (speed / 120.0).min(0.08);
         let mut order: Vec<(usize, f32)> = (0..count)
             .map(|i| (i, reel_distance(i, reel, count)))
-            .filter(|(_, d)| d.abs() < 2.8)
+            .filter(|(_, d)| d.abs() < 2.2)
             .collect();
         order.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
 
         for (i, d) in order {
             let near = (1.0 - d.abs()).clamp(0.0, 1.0);
             let landed = if near > 0.5 { pop } else { 1.0 };
-            let scale = ((187.0 + (221.0 - 187.0) * near) / 221.0) * landed;
-            let slots = d * 207.0 + 17.0 * d.clamp(-1.0, 1.0);
-            let op = (2.7 - d.abs()).clamp(0.0, 1.0);
+            let scale = (0.82 + 0.18 * near) * landed;
+            let op = (1.9 - d.abs()).clamp(0.0, 1.0);
             let card_w = focus * scale;
-            let card_h = focus * scale * stretch * (1.0 - d.abs().min(1.5) * 0.08);
+            let card_h = focus * scale * stretch * (1.0 - d.abs().min(1.2) * 0.08);
             let x = center_x - card_w * 0.5;
-            let y = center_y + slots * unit - card_h * 0.5;
+            let y = center_y + d * 102.0 * unit - card_h * 0.5;
             let card_rect = Rect::new(x, y, card_w, card_h);
-            let radius = 25.0 * unit * scale;
-            p.scene.soft(card_rect.translate(0.0, 14.0 * unit), radius, 22.0 * unit, Color::BLACK.with_alpha(0.42 * op));
+            let radius = 12.0 * unit * scale;
             if let Some(img) = covers[i] {
                 p.scene.image(img, card_rect, radius, op);
             } else {
-                p.scene.fill(card_rect, radius, SURFACE.with_alpha(op));
+                p.scene.fill(card_rect, radius, SURFACE_HOVER.with_alpha(op));
             }
         }
     }
 
-    // lower frosted blur band over the reel + top and bottom shading
-    let band_h = rect.h * 0.48;
-    let band = Rect::new(rect.x, rect.bottom() - band_h, rect.w, band_h);
-    let mask = Mask::linear((band.x, band.y), (band.x, band.bottom()), 0.0, 1.0).eased();
-    p.scene.backdrop(Backdrop::blur(band, 32.0).mask(mask));
-
-    let top_h = rect.h * 0.44;
+    let top_h = rect.h * 0.30;
     p.scene.fill(
         Rect::new(rect.x, rect.y, rect.w, top_h),
         0.0,
-        Fill::Linear { from: (rect.x, rect.y), to: (rect.x, rect.y + top_h), start: Color::BLACK.with_alpha(0.84), end: Color::TRANSPARENT },
+        Fill::Linear { from: (rect.x, rect.y), to: (rect.x, rect.y + top_h), start: Color::BLACK.with_alpha(0.68), end: Color::TRANSPARENT },
     );
-    let bot_y = rect.y + rect.h * 0.56;
+    let bot_y = rect.y + rect.h * 0.70;
     p.scene.fill(
         Rect::new(rect.x, bot_y, rect.w, rect.bottom() - bot_y),
         0.0,
-        Fill::Linear { from: (rect.x, bot_y), to: (rect.x, rect.bottom()), start: Color::TRANSPARENT, end: Color::BLACK },
+        Fill::Linear { from: (rect.x, bot_y), to: (rect.x, rect.bottom()), start: Color::TRANSPARENT, end: Color::BLACK.with_alpha(0.76) },
     );
 
-    // coral pointer beside the focused card, kicking on every slot tick
-    let win_pop = if burst > 0.0 { 1.0 + 0.18 * (burst * std::f32::consts::PI).sin() } else { 1.0 };
-    let ptr_size = 42.0 * unit * win_pop;
-    let px = center_x - focus * 0.5 - 76.0 * unit - kick * 7.0;
-    let py = center_y + 5.0 * unit - ptr_size * 0.5;
+    let win_pop = if burst > 0.0 { 1.0 + 0.14 * (burst * std::f32::consts::PI).sin() } else { 1.0 };
+    let ptr_size = 24.0 * unit * win_pop;
+    let px = center_x - focus * 0.5 - 30.0 * unit - kick * 4.0;
+    let py = center_y - ptr_size * 0.5;
     p.icons.draw(p.scene, p.text, "pointer", Rect::new(px, py, ptr_size, ptr_size), POINTER_CORAL);
+}
+
+fn hero_cover_tint(url: &str, covers: &Covers<'_>) -> Color {
+    if let Some(grid) = covers.images.grid(url) {
+        let mut best: Option<[f32; 3]> = None;
+        let mut best_score = -1.0f32;
+        for c in grid.chunks_exact(4) {
+            let max = c[0].max(c[1]).max(c[2]);
+            let min = c[0].min(c[1]).min(c[2]);
+            if max <= 0.08 {
+                continue;
+            }
+            let score = (max - min) + max * 0.35;
+            if score > best_score {
+                best_score = score;
+                best = Some([c[0], c[1], c[2]]);
+            }
+        }
+        if let Some(rgb) = best {
+            return banner_ambient_tint(rgb);
+        }
+    }
+    if let Some(theme) = covers.images.theme(url) {
+        return banner_ambient_tint([theme.r, theme.g, theme.b]);
+    }
+    Color::hex(0x282832)
+}
+
+// clamps cover hues into a controlled ambient brightness range so white or bright covers never blow out the banner
+fn banner_ambient_tint(rgb: [f32; 3]) -> Color {
+    let (r, g, b) = (rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let l = (max + min) * 0.5;
+    let mut s = if d < 1e-5 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-5) };
+    let h = if d < 1e-5 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } * 60.0;
+    let l_out = if d > 0.04 {
+        s = s.clamp(0.28, 0.62);
+        l.clamp(0.18, 0.36)
+    } else {
+        s = s.min(0.10);
+        l.clamp(0.14, 0.24)
+    };
+    let c = (1.0 - (2.0 * l_out - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = match (h as u32 / 60) % 6 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l_out - c * 0.5;
+    Color::rgba((r1 + m).clamp(0.0, 1.0), (g1 + m).clamp(0.0, 1.0), (b1 + m).clamp(0.0, 1.0), 1.0)
 }
 
 // extracts a light and deep tint pair from the focused gacha song's cover colour grid
@@ -1051,11 +1029,6 @@ fn hero_ease(x: f32) -> f32 {
         t = (t - err / d).clamp(0.0, 1.0);
     }
     bez(0.0, 1.0, t)
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn format_song_title(song: &SongItem) -> String {
@@ -1171,7 +1144,7 @@ fn build_cards(greeting: &str, page: Option<&HomePage>, current: Option<&SongIte
             id: "gacha".to_string(),
             kind: CardKind::Gacha,
             title: "Random plays".to_string(),
-            reason: "Gacha here!".to_string(),
+            reason: "Quick mix".to_string(),
             subject: None,
             label_cover: None,
             round_label_cover: false,
@@ -1384,5 +1357,20 @@ mod tests {
         hero.handle_swipe(true, 30.0, 0.0, 2.72);
         hero.handle_swipe(true, 30.0, 0.0, 2.74);
         assert_eq!(hero.index, 2);
+    }
+
+    #[test]
+    fn hero_height_stays_compact_and_tint_clamps_white_glare() {
+        for vh in [600.0, 800.0, 1080.0, 1440.0] {
+            let h = Hero::height(vh);
+            assert!((260.0..=320.0).contains(&h), "unexpected height {h} for {vh}");
+        }
+        let white = banner_ambient_tint([1.0, 1.0, 1.0]);
+        let l_white = (white.r.max(white.g).max(white.b) + white.r.min(white.g).min(white.b)) * 0.5;
+        assert!(l_white <= 0.30, "expected white cover ambient clamped dark, got {white:?}");
+
+        let red = banner_ambient_tint([0.9, 0.2, 0.2]);
+        assert!(red.r.is_finite() && red.g.is_finite() && red.b.is_finite());
+        assert!(red.r > red.g * 1.4 && red.r <= 0.62, "expected rich clamped red tint, got {red:?}");
     }
 }

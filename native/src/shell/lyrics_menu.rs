@@ -1,5 +1,6 @@
 // the lyrics source picker in the song menu's style, with per-song timing offset, automatic up top, and every source's sync quality
 
+use super::settings_prefs::blur_enabled;
 use super::sheet::{panel, place, scrim, TILE, TILE_LIT};
 use super::{LyricsState, Shell};
 use crate::backend::LyricsPick;
@@ -246,7 +247,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(text("Source order", font(13.5, TEXT)).grow(1.0))
         .child(icon("chevron", 13.0, TEXT_SECONDARY));
 
-    let panel = panel(id("lm-panel"), open, rise, WIDTH, ph, 12.0)
+    let panel = panel(id("lm-panel"), open, rise, WIDTH, ph, 12.0, blur_enabled(&shell.settings))
         .child(header)
         .child(offset_card)
         .child(auto)

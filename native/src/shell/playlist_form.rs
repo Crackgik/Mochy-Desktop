@@ -1,5 +1,6 @@
 // the phone's create and edit playlist sheet (CreatePlaylistDialog.kt, PlaylistForm.kt), a carousel of covers, then the title and what it's about
 
+use super::settings_prefs::blur_enabled;
 use super::sheet::{panel, scrim, TILE};
 use super::Shell;
 use crate::backend::{CoverPick, PlaylistEdit};
@@ -209,5 +210,5 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(div().h(18.0))
         .child(button);
     let rect = Rect::new(((w - WIDTH) * 0.5).max(16.0), ((h - HEIGHT) * 0.5).max(16.0), WIDTH, HEIGHT);
-    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, WIDTH, HEIGHT, PAD).child(body), rect);
+    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, WIDTH, HEIGHT, PAD, blur_enabled(&shell.settings)).child(body), rect);
 }

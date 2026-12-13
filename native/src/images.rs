@@ -22,7 +22,9 @@ const SOFT_PX: u32 = 48;
 const SOFT_BLUR: f32 = 2.5;
 
 // the hero's blurred copy, small and blurred once on the cpu, then stretched and faded over the sharp cover instead of blurring it live every frame
+#[allow(dead_code)]
 const HAZE_W: u32 = 192;
+#[allow(dead_code)]
 const HAZE_H: u32 = 108;
 const HAZE_BLUR: f32 = 3.0;
 
@@ -148,6 +150,7 @@ impl Images {
     }
 
     // the cover small and blurred at 16 by 9, for the hero to fade over itself where it softens
+    #[allow(dead_code)]
     pub fn haze(&mut self, backend: &Backend, url: &str) -> Option<ImageId> {
         if url.is_empty() {
             return None;

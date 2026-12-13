@@ -32,7 +32,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.queue_open = false;
     }
     if ui.clicked(id("fpp-like")) {
-        like(shell);
+        shell.toggle_like();
     }
 }
 
@@ -356,13 +356,4 @@ fn disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
         .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.08 * lit) })
         .scale(press)
         .child(icon(glyph, 16.0, if on { Color::BLACK } else { Color::WHITE }))
-}
-
-// the heart flips at once and the library's next snapshot settles it
-fn like(shell: &mut Shell) {
-    let Some(song) = shell.current.clone().filter(|_| shell.steer.is_none()) else { return };
-    if !shell.liked_ids.remove(&song.id) {
-        shell.liked_ids.insert(song.id.clone());
-    }
-    shell.backend.toggle_like(song);
 }
