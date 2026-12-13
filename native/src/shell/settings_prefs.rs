@@ -307,9 +307,9 @@ pub(crate) fn romanize_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "romanizeLyrics"], true)
 }
 
-// the full player's cover as a square card with softly fading lyrics, instead of the edge to edge cover melting into the wash
+// the full player's cover as a square card with softly fading lyrics, hardcoded default unless toggled off
 pub(crate) fn square_player(s: &AppSettings) -> bool {
-    pref_str(s, &["nowPlaying", "playerStyle"], "edge") == "square"
+    pref_bool(s, &["nowPlaying", "squarePlayer"], true)
 }
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data
@@ -499,5 +499,15 @@ mod tests {
         assert_eq!(num.len(), 11);
         assert!(num.chars().all(|c| c.is_ascii_digit()));
         assert!(!ensure_profile_card_meta(&mut s));
+    }
+
+    #[test]
+    fn square_player_defaults_to_true_even_with_legacy_edge_pref() {
+        let mut s = AppSettings::default();
+        assert!(square_player(&s));
+        set_pref(&mut s, &["nowPlaying", "playerStyle"], json!("edge"));
+        assert!(square_player(&s));
+        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(false));
+        assert!(!square_player(&s));
     }
 }

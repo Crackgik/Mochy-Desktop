@@ -130,6 +130,7 @@ pub enum Reply {
     SearchSuggestions { query: String, suggestions: SearchSuggestions },
     Moods(Result<Vec<MoodSection>, String>),
     Category { browse_id: String, result: Result<Vec<YTItem>, String> },
+    MoodCovers { browse_id: String, params: Option<String>, covers: Vec<String> },
     Artist { id: String, result: Result<ArtistData, String> },
     ArtistEditorial { id: String, apple: Option<crate::canvas::ArtistEditorial> },
     Profiles(ProfileNews),
@@ -313,6 +314,7 @@ enum Request {
     SearchSuggestions { query: String, hide_explicit: bool },
     Moods,
     Category { browse_id: String, params: Option<String> },
+    MoodCovers { browse_id: String, params: Option<String> },
     Artist(String),
     ArtistEditorial { id: String, name: String },
     Profile(ProfileEdit),
@@ -368,6 +370,8 @@ impl Backend {
                     let link = LinkHub::new(library.clone(), local.clone());
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
                     let image_gate = Arc::new(tokio::sync::Semaphore::new(4));
+                    // caps concurrent mood category cover prefetches to avoid YouTube rate-limiting
+                    let mood_gate = Arc::new(tokio::sync::Semaphore::new(3));
 
                     // start mochy link in the background so pairing, mDNS, remote control and library sync stay live
                     let ev_link = link_outgoing.clone();
@@ -496,6 +500,7 @@ impl Backend {
                         let mods = mods.clone();
                         let recommender = recommender.clone();
                         let image_gate = image_gate.clone();
+                        let mood_gate = mood_gate.clone();
                         let mcp_host = mcp_host.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
@@ -1085,6 +1090,14 @@ impl Backend {
                                     let result = innertube.browse_section(&browse_id, params.as_deref()).await.map_err(|_| "Couldn't open this category. Try again.".to_string());
                                     Some(Reply::Category { browse_id, result })
                                 }
+                                Request::MoodCovers { browse_id, params } => {
+                                    let _permit = mood_gate.acquire_owned().await.ok();
+                                    let covers = match innertube.browse_section(&browse_id, params.as_deref()).await {
+                                        Ok(items) => pick_mood_covers(&items),
+                                        Err(_) => Vec::new(),
+                                    };
+                                    Some(Reply::MoodCovers { browse_id, params, covers })
+                                }
                                 Request::Artist(id) => {
                                     let result = match innertube.artist(&id).await {
                                         Ok(page) => {
@@ -1546,6 +1559,13 @@ impl Backend {
 
     pub fn category(&self, browse_id: &str, params: Option<&str>) {
         let _ = self.requests.send(Request::Category { browse_id: browse_id.to_string(), params: params.map(str::to_string) });
+    }
+
+    pub fn mood_covers(&self, browse_id: &str, params: Option<&str>) {
+        let _ = self.requests.send(Request::MoodCovers {
+            browse_id: browse_id.to_string(),
+            params: params.map(str::to_string),
+        });
     }
 
     pub fn artist(&self, id: &str) {
@@ -2269,6 +2289,38 @@ fn strip_explicit(items: Vec<YTItem>, hide: bool) -> Vec<YTItem> {
     items.into_iter().filter(|i| !is_explicit_item(i)).collect()
 }
 
+// picks up to 2 unique non-empty cover URLs from a mood category, prioritising playlists and songs first
+fn pick_mood_covers(items: &[YTItem]) -> Vec<String> {
+    fn push_unique(out: &mut Vec<String>, url: Option<&str>) {
+        if out.len() >= 2 {
+            return;
+        }
+        if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
+            if !out.iter().any(|existing| existing == u) {
+                out.push(u.to_string());
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::with_capacity(2);
+    for item in items {
+        if matches!(item, YTItem::Playlist(_) | YTItem::Song(_)) {
+            push_unique(&mut out, item.thumbnail());
+        }
+        if out.len() >= 2 {
+            return out;
+        }
+    }
+    for item in items {
+        if !matches!(item, YTItem::Playlist(_) | YTItem::Song(_)) {
+            push_unique(&mut out, item.thumbnail());
+        }
+        if out.len() >= 2 {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2317,5 +2369,56 @@ mod tests {
             classify_stream_error("VISIONOS: only serves the start of the song"),
             "YouTube wouldn't hand over this song. Try again in a moment."
         );
+    }
+
+    #[test]
+    fn pick_mood_covers_prioritizes_playlists_and_songs_with_dedupe() {
+        use mochy_core::youtube::models::{AlbumItem, PlaylistItem};
+        let album = YTItem::Album(AlbumItem {
+            browse_id: "a1".into(),
+            playlist_id: None,
+            title: "Album".into(),
+            artists: vec![],
+            year: None,
+            thumbnail: "https://example.com/album.jpg".into(),
+            explicit: false,
+        });
+        let empty_pl = YTItem::Playlist(PlaylistItem {
+            id: "p0".into(),
+            title: "Empty".into(),
+            author: None,
+            song_count_text: None,
+            thumbnail: Some("   ".into()),
+        });
+        let song1 = YTItem::Song(SongItem {
+            id: "s1".into(),
+            title: "Song 1".into(),
+            artists: vec![],
+            album: None,
+            duration: None,
+            thumbnail: "https://example.com/1.jpg".into(),
+            explicit: false,
+            music_video_type: None,
+            source: None,
+        });
+        let dup_pl = YTItem::Playlist(PlaylistItem {
+            id: "p1".into(),
+            title: "Dup".into(),
+            author: None,
+            song_count_text: None,
+            thumbnail: Some("https://example.com/1.jpg".into()),
+        });
+        let pl2 = YTItem::Playlist(PlaylistItem {
+            id: "p2".into(),
+            title: "Playlist 2".into(),
+            author: None,
+            song_count_text: None,
+            thumbnail: Some("https://example.com/2.jpg".into()),
+        });
+        let picks = pick_mood_covers(&[album.clone(), empty_pl, song1, dup_pl, pl2]);
+        assert_eq!(picks, vec!["https://example.com/1.jpg", "https://example.com/2.jpg"]);
+
+        let fallback = pick_mood_covers(&[album]);
+        assert_eq!(fallback, vec!["https://example.com/album.jpg"]);
     }
 }

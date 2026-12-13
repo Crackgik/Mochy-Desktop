@@ -4,7 +4,7 @@ use super::devices::DevicesSub;
 use super::settings_prefs::{blur_enabled, canvas_high_quality, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{GLASS_BLUR, GLASS_SATURATION, GLASS_TINT};
+use crate::theme::{BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, OUTER_GAP};
 use crate::ui::{div, icon, id, row, Ui};
 use crate::widgets::{bounce, hover};
 use mochy_core::link::PlayerMirror;
@@ -203,14 +203,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(15.0)
         .align_center()
         .bg(if glass_on { GLASS_TINT.lerp(Color::WHITE, 0.06 * lit) } else { Color::hex(0x1c1c1e).lerp(Color::hex(0x2a2a2c), lit) })
+        .stroke(1.0, BORDER_GLASS)
         .shadow(8.0, 22.0, Color::BLACK.with_alpha(0.4))
-        .scale(bounce(ui, me, 1.05, 0.92))
+        .scale(bounce(ui, me, 1.0, 0.94))
         .child(icon("phone", 13.0, Color::WHITE))
         .child(div().size(7.0, 7.0).radius(3.5).no_shrink().bg(if live { LIVE_DOT } else { AWAY_DOT }));
     if glass_on {
         chip = chip.glass(GLASS_BLUR, GLASS_SATURATION);
     }
-    let x = pill.x + pill.w + 8.0;
-    let y = pill.y + (pill.h - 30.0) * 0.5;
+    let x = (pill.right() - 64.0).max(OUTER_GAP);
+    let y = (pill.y - 38.0).max(OUTER_GAP);
     ui.render(scene, text_system, row().child(chip), Rect::new(x, y, 60.0, 30.0));
 }

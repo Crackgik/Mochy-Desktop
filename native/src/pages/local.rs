@@ -3,9 +3,9 @@
 use super::shelves::Frame;
 use super::Covers;
 use crate::gfx::Color;
-use crate::theme::{bold, font, ACCENT, SURFACE, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
-use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
+use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
 use mochy_core::local::LocalTrack;
 use mochy_core::youtube::models::{SongItem, YTItem};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,13 +13,13 @@ use std::path::Path;
 
 const FILTERS: [&str; 4] = ["All songs", "Albums", "Artists", "Folders"];
 
-const TILE_W: f32 = 176.0;
-const TILE_PAD: f32 = 8.0;
+const TILE_W: f32 = 152.0;
+const TILE_PAD: f32 = 6.0;
 const ART_SIZE: f32 = TILE_W - TILE_PAD * 2.0;
-const ART_RADIUS: f32 = 14.0;
-const TILE_GAP: f32 = 14.0;
+const ART_RADIUS: f32 = 10.0;
+const TILE_GAP: f32 = 12.0;
 
-const MENU_BG: Color = Color::hex(0x232325);
+const MENU_BG: Color = PANEL;
 const MENU_W: f32 = 276.0;
 
 #[derive(Clone, Debug)]
@@ -150,16 +150,16 @@ impl LocalPage {
             TextFieldOpts {
                 placeholder: "Filter local songs, artists, albums, or format",
                 max_len: 120,
-                font_size: 14.0,
-                height: 42.0,
-                radius: 21.0,
-                px: 16.0,
-                icon_size: 15.0,
-                border: false,
-                tracking: -0.01,
+                font_size: 13.5,
+                height: 38.0,
+                radius: 19.0,
+                px: 14.0,
+                icon_size: 14.0,
+                border: true,
+                tracking: 0.0,
                 icon: Some("search"),
                 clearable: true,
-                bg: Some(Color::WHITE.with_alpha(0.09)),
+                bg: Some(SURFACE),
                 ..TextFieldOpts::default()
             },
         );
@@ -217,22 +217,23 @@ impl LocalPage {
             parts.join(" · ")
         };
 
+        let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
         let plus_id = id("local-plus");
         let plus_lit = hover(ui, plus_id);
-        let plus_press = bounce(ui, plus_id, 1.05, 0.92);
+        let plus_press = bounce(ui, plus_id, 1.0, 0.95);
         let plus_btn = row()
             .id(plus_id)
-            .size(44.0, 44.0)
-            .radius(22.0)
-            .center()
+            .h(38.0)
+            .px(16.0)
+            .gap(6.0)
+            .radius(19.0)
+            .align_center()
             .no_shrink()
-            .bg(if menu_open {
-                Color::WHITE
-            } else {
-                Color::WHITE.with_alpha(0.12 + 0.08 * plus_lit)
-            })
+            .bg(if menu_open { ACCENT } else { SURFACE.lerp(SURFACE_HOVER, plus_lit) })
+            .stroke(1.0, BORDER_SUBTLE)
             .scale(plus_press)
-            .child(icon(if menu_open { "close" } else { "plus" }, 18.0, if menu_open { Color::BLACK } else { TEXT }));
+            .child(icon(if menu_open { "close" } else { "plus" }, 13.0, if menu_open { ACCENT_INK } else { TEXT }))
+            .child(text(if menu_open { "Close" } else { "Add" }, bold(13.0, if menu_open { ACCENT_INK } else { TEXT })));
 
         let scan_pulse = if scanning {
             ui.keep_moving();
@@ -241,27 +242,28 @@ impl LocalPage {
             1.0
         };
 
-        let header = row()
+        let header = col()
             .w_full()
+            .gap(4.0)
+            .child(text("Local", bold(26.0, TEXT)))
+            .child(text(subtitle, font(13.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)).lines(1)));
+        let filter_bar = row()
+            .w_full()
+            .wrap()
+            .justify_between()
             .align_center()
-            .gap(16.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(4.0)
-                    .child(text("Local", bold(44.0, TEXT).tracking(-0.05)))
-                    .child(text(subtitle, font(14.0, TEXT_SECONDARY.with_alpha(TEXT_SECONDARY.a * scan_pulse)))),
-            )
+            .gap(10.0)
+            .margin(16.0, 0.0, 0.0, 0.0)
+            .child(filter_capsule(ui, "local-chip", &FILTERS, filter))
             .child(plus_btn);
 
         let mut page = col()
             .scroll_y(id("local-page"))
             .w_full()
             .h_full()
-            .pad(96.0, frame.gutter, 120.0, frame.content_x)
+            .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
             .child(header)
-            .child(chips(ui, filter).margin(20.0, 0.0, 0.0, 0.0));
+            .child(filter_bar);
 
         // show filter pill + play/shuffle controls when tracks exist and not on the Folders tab
         if !tracks.is_empty() && filter != 3 && selected_album.is_none() && selected_artist.is_none() {
@@ -272,34 +274,35 @@ impl LocalPage {
                 .w_full()
                 .wrap()
                 .align_center()
-                .gap(12.0)
-                .margin(18.0, 0.0, 0.0, 0.0)
-                .child(div().grow(1.0).min_w(220.0).max_w(460.0).child(filter_box))
+                .gap(10.0)
+                .margin(14.0, 0.0, 0.0, 0.0)
+                .child(div().grow(1.0).min_w(220.0).max_w(440.0).child(filter_box))
                 .child(
                     row()
                         .id(play_id)
-                        .gap(8.0)
-                        .px(20.0)
-                        .h(42.0)
-                        .radius(21.0)
+                        .gap(7.0)
+                        .px(16.0)
+                        .h(36.0)
+                        .radius(18.0)
                         .align_center()
-                        .bg(Color::WHITE)
-                        .scale(bounce(ui, play_id, 1.03, 0.95))
-                        .child(icon("play", 13.0, Color::BLACK))
-                        .child(text("Play all", bold(13.5, Color::BLACK))),
+                        .bg(ACCENT)
+                        .scale(bounce(ui, play_id, 1.0, 0.95))
+                        .child(icon("play", 12.0, ACCENT_INK))
+                        .child(text("Play all", bold(13.0, ACCENT_INK))),
                 )
                 .child(
                     row()
                         .id(shuf_id)
-                        .gap(8.0)
-                        .px(18.0)
-                        .h(42.0)
-                        .radius(21.0)
+                        .gap(7.0)
+                        .px(15.0)
+                        .h(36.0)
+                        .radius(18.0)
                         .align_center()
-                        .bg(Color::WHITE.with_alpha(0.11 + 0.06 * shuf_lit))
-                        .scale(bounce(ui, shuf_id, 1.03, 0.95))
-                        .child(icon("shuffle", 14.0, TEXT))
-                        .child(text("Shuffle", bold(13.5, TEXT))),
+                        .bg(SURFACE.lerp(SURFACE_HOVER, shuf_lit))
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .scale(bounce(ui, shuf_id, 1.0, 0.95))
+                        .child(icon("shuffle", 13.0, TEXT))
+                        .child(text("Shuffle", bold(13.0, TEXT))),
                 );
             page = page.child(toolbar);
         }
@@ -314,22 +317,22 @@ impl LocalPage {
                 0 => {
                     if filtered_indices.is_empty() {
                         col()
-                            .margin(28.0, 0.0, 0.0, 4.0)
+                            .margin(24.0, 0.0, 0.0, 4.0)
                             .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, TEXT_TERTIARY)))
                     } else {
-                        track_list(ui, covers, tracks, &filtered_indices, playing_id, "local-song", &mut action)
+                        track_list(ui, covers, tracks, &filtered_indices, playing_id, usable, "local-song", "local-song-more", &mut action)
                     }
                 }
                 1 => {
                     if let Some(album_name) = selected_album.as_deref() {
-                        album_detail(ui, covers, tracks, album_name, playing_id, &mut action)
+                        album_detail(ui, covers, tracks, album_name, playing_id, usable, &mut action)
                     } else {
                         albums_grid(ui, covers, tracks, &filtered_indices, &mut open_album, &mut action)
                     }
                 }
                 _ => {
                     if let Some(artist_name) = selected_artist.as_deref() {
-                        artist_detail(ui, covers, tracks, artist_name, playing_id, &mut action)
+                        artist_detail(ui, covers, tracks, artist_name, playing_id, usable, &mut action)
                     } else {
                         artists_list(ui, covers, tracks, &filtered_indices, &mut open_artist)
                     }
@@ -378,28 +381,6 @@ fn fade_in(ui: &mut Ui, since: f32, dur: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
-fn chips<'a>(ui: &mut Ui, on: usize) -> El<'a> {
-    let mut strip = row().gap(10.0).wrap();
-    for (i, label) in FILTERS.iter().enumerate() {
-        let me = id_at("local-chip", i);
-        let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.03, 0.95);
-        let active = i == on;
-        strip = strip.child(
-            row()
-                .id(me)
-                .h(38.0)
-                .px(20.0)
-                .radius(19.0)
-                .center()
-                .bg(if active { Color::WHITE } else { Color::hex(0x2c2c2c).lerp(Color::hex(0x3a3a3a), lit) })
-                .scale(press)
-                .child(text(*label, bold(14.0, if active { Color::BLACK } else { TEXT }))),
-        );
-    }
-    strip
-}
-
 fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'a> {
     let item = |ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, title: &'static str, sub_line: &'static str, disabled: bool| {
         let lit = if disabled { 0.0 } else { hover(ui, me) };
@@ -409,25 +390,26 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
             .gap(12.0)
             .px(12.0)
             .py(10.0)
-            .radius(14.0)
+            .radius(10.0)
             .align_center()
-            .bg(Color::WHITE.with_alpha(0.08 * lit))
+            .bg(SURFACE_HOVER.with_alpha(lit))
             .opacity(if disabled { 0.5 } else { 1.0 })
             .child(
                 row()
-                    .size(34.0, 34.0)
-                    .radius(17.0)
+                    .size(32.0, 32.0)
+                    .radius(10.0)
                     .center()
                     .no_shrink()
-                    .bg(Color::WHITE.with_alpha(0.10))
-                    .child(icon(glyph, 16.0, TEXT)),
+                    .bg(SURFACE)
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .child(icon(glyph, 15.0, TEXT)),
             )
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(title, bold(13.5, TEXT).lines(1)))
+                    .child(text(title, font(13.5, TEXT).lines(1)))
                     .child(text(sub_line, font(11.5, TEXT_SECONDARY).lines(1))),
             )
     };
@@ -437,9 +419,9 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
         .w(MENU_W)
         .p(8.0)
         .gap(2.0)
-        .radius(20.0)
+        .radius(16.0)
         .bg(MENU_BG)
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
+        .stroke(1.0, BORDER_GLASS)
         .shadow(16.0, 42.0, Color::BLACK.with_alpha(0.58))
         .opacity(open)
         .scale(0.95 + 0.05 * open)
@@ -454,7 +436,7 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
             "Discover music folders automatically",
             scanning,
         ))
-        .child(div().w_full().h(1.0).margin(4.0, 10.0, 4.0, 10.0).bg(Color::WHITE.with_alpha(0.07)))
+        .child(div().w_full().h(1.0).margin(4.0, 10.0, 4.0, 10.0).bg(BORDER_SUBTLE))
         .child(item(ui, id("local-act-rescan"), "update", "Rescan library", "Refresh tags and new files", scanning));
 
     div()
@@ -466,107 +448,122 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
 fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
     let pill = |ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, label: &'static str, primary: bool| {
         let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.03, 0.96);
+        let press = bounce(ui, me, 1.0, 0.96);
         row()
             .id(me)
-            .gap(8.0)
-            .px(20.0)
-            .h(42.0)
-            .radius(21.0)
+            .gap(7.0)
+            .px(16.0)
+            .h(36.0)
+            .radius(18.0)
             .align_center()
-            .bg(if primary {
-                Color::WHITE
-            } else {
-                Color::WHITE.with_alpha(0.11 + 0.07 * lit)
-            })
+            .bg(if primary { ACCENT } else { SURFACE_HOVER.with_alpha(0.75 + 0.25 * lit) })
+            .stroke(if primary { 0.0 } else { 1.0 }, if primary { Color::TRANSPARENT } else { BORDER_SUBTLE })
             .scale(press)
-            .child(icon(glyph, 15.0, if primary { Color::BLACK } else { TEXT }))
-            .child(text(label, bold(13.5, if primary { Color::BLACK } else { TEXT })))
+            .child(icon(glyph, 14.0, if primary { ACCENT_INK } else { TEXT }))
+            .child(text(label, bold(13.0, if primary { ACCENT_INK } else { TEXT })))
     };
 
-    col()
-        .w_full()
-        .max_w(680.0)
-        .p(28.0)
-        .gap(16.0)
-        .radius(28.0)
-        .bg_vertical(Color::hex(0x232326), Color::hex(0x18181a))
-        .child(
-            row()
-                .size(52.0, 52.0)
-                .radius(26.0)
-                .center()
-                .bg(Color::WHITE.with_alpha(0.10))
-                .child(icon("folderFilled", 24.0, TEXT)),
-        )
-        .child(
-            col()
-                .gap(6.0)
-                .child(text(
-                    if scanning { "Scanning your computer for audio…" } else { "Your local music lives here" },
-                    bold(22.0, TEXT).tracking(-0.03),
-                ))
-                .child(text(
-                    "Add a folder, pick audio files, or scan your whole computer. Mochy indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying.",
-                    font(13.5, TEXT_SECONDARY).lines(4),
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .wrap()
-                .gap(10.0)
-                .margin(6.0, 0.0, 0.0, 0.0)
-                .child(pill(ui, id("local-empty-folder"), "folder", "Add folder", true))
-                .child(pill(ui, id("local-empty-files"), "music", "Import songs", false))
-                .child(pill(ui, id("local-empty-scan"), "search", "Scan whole OS", false)),
-        )
+    row().w_full().justify_center().child(
+        col()
+            .w_full()
+            .max_w(520.0)
+            .p(24.0)
+            .gap(14.0)
+            .radius(16.0)
+            .bg(SURFACE)
+            .stroke(1.0, BORDER_SUBTLE)
+            .child(
+                row()
+                    .size(44.0, 44.0)
+                    .radius(12.0)
+                    .center()
+                    .bg(SURFACE_HOVER)
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .child(icon("folderFilled", 20.0, TEXT)),
+            )
+            .child(
+                col()
+                    .gap(6.0)
+                    .child(text(
+                        if scanning { "Scanning your computer for audio…" } else { "Your local music lives here" },
+                        bold(20.0, TEXT),
+                    ))
+                    .child(text(
+                        "Add a folder, pick audio files, or scan your whole computer. Mochy indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying.",
+                        font(13.5, TEXT_SECONDARY).lines(4),
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .wrap()
+                    .gap(8.0)
+                    .margin(4.0, 0.0, 0.0, 0.0)
+                    .child(pill(ui, id("local-empty-folder"), "folder", "Add folder", true))
+                    .child(pill(ui, id("local-empty-files"), "music", "Import songs", false))
+                    .child(pill(ui, id("local-empty-scan"), "search", "Scan whole OS", false)),
+            ),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn track_list<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     tracks: &[LocalTrack],
     indices: &[usize],
     playing_id: Option<&str>,
+    usable: f32,
     key: &'static str,
+    more_key: &'static str,
     action: &mut LocalAction,
 ) -> El<'a> {
+    let show_album = usable >= 720.0;
+    let album_w = (usable * 0.22).clamp(120.0, 210.0);
     let mut list = col().w_full().gap(2.0);
     let shown = indices.len().min(500);
     for (pos, &idx) in indices.iter().take(shown).enumerate() {
         let track = &tracks[idx];
         let me = id_at(key, pos);
+        let more = id_at(more_key, pos);
+        let lit = hover(ui, me).max(hover(ui, more));
+        let m_lit = hover(ui, more);
         if ui.clicked(me) {
             let queue: Vec<SongItem> = indices.iter().map(|&i| tracks[i].song()).collect();
             *action = LocalAction::Play(queue, pos);
         }
-        if ui.context_clicked(me) {
+        if ui.context_clicked(me) || ui.clicked(more) {
             *action = LocalAction::Menu(YTItem::Song(track.song()));
         }
-        let lit = hover(ui, me);
         let active = playing_id == Some(track.id.as_str());
         let art = if track.has_art {
-            covers.get(&format!("local-art:{}", track.id), 48.0, 48.0)
+            covers.get(&format!("local-art:{}", track.id), 40.0, 40.0)
         } else {
             None
         };
         let thumb = match art {
-            Some(img) => image(img).size(48.0, 48.0).radius(10.0).no_shrink(),
+            Some(img) => image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
             None => row()
-                .size(48.0, 48.0)
-                .radius(10.0)
+                .size(40.0, 40.0)
+                .radius(8.0)
                 .center()
                 .no_shrink()
                 .bg(SURFACE)
-                .child(icon("music", 18.0, TEXT_SECONDARY)),
+                .child(icon("music", 16.0, TEXT_SECONDARY)),
         };
+        let thumb = div()
+            .size(40.0, 40.0)
+            .radius(8.0)
+            .no_shrink()
+            .clip()
+            .child(thumb)
+            .child_if(active, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, TEXT)));
 
-        let sub_text = match (track.artist.is_empty(), track.album.is_empty()) {
-            (false, false) => format!("{} · {}", track.artist, track.album),
-            (false, true) => track.artist.clone(),
-            (true, false) => track.album.clone(),
-            (true, true) => parent_folder_name(&track.path),
+        let artist_str = if track.artist.is_empty() { parent_folder_name(&track.path) } else { track.artist.clone() };
+        let sub_text = if !show_album && !track.album.is_empty() {
+            format!("{artist_str} · {}", track.album)
+        } else {
+            artist_str
         };
         let quality = track.quality();
         let dur = format_duration(track.duration);
@@ -575,34 +572,45 @@ fn track_list<'a>(
             row()
                 .id(me)
                 .w_full()
-                .gap(14.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(14.0)
+                .h(48.0)
+                .px(6.0)
+                .gap(10.0)
+                .radius(10.0)
                 .align_center()
-                .bg(Color::WHITE.with_alpha(if active { 0.08 + 0.04 * lit } else { 0.055 * lit }))
+                .bg(if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(lit) })
+                .child(row().w(26.0).no_shrink().justify_center().child(text((pos + 1).to_string(), font(11.5, TEXT_TERTIARY))))
                 .child(thumb)
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(3.0)
-                        .child(text(track.title.clone(), bold(14.5, if active { ACCENT } else { TEXT }).lines(1)))
-                        .child(text(sub_text, font(12.5, TEXT_SECONDARY).lines(1))),
+                        .gap(2.0)
+                        .child(text(track.title.clone(), font(13.5, TEXT).lines(1)))
+                        .child(text(sub_text, font(12.0, TEXT_SECONDARY).lines(1))),
                 )
+                .child_if(show_album, || text(track.album.clone(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
                 .child(
                     row()
-                        .px(9.0)
-                        .py(4.0)
+                        .px(7.0)
+                        .py(2.0)
                         .radius(999.0)
                         .no_shrink()
-                        .bg(Color::WHITE.with_alpha(0.07))
-                        .child(text(quality, font(11.0, TEXT_SECONDARY).lines(1))),
+                        .bg(SURFACE)
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .child(text(quality, font(10.5, TEXT_SECONDARY).lines(1))),
                 )
-                .child(
-                    text(dur, font(12.5, TEXT_TERTIARY).lines(1))
-                        .margin(0.0, 4.0, 0.0, 4.0),
-                ),
+                .child(text(dur, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink())
+                .child_if(lit > 0.01, || {
+                    row()
+                        .id(more)
+                        .size(28.0, 28.0)
+                        .radius(8.0)
+                        .center()
+                        .no_shrink()
+                        .opacity(lit)
+                        .bg(SURFACE_HOVER.with_alpha(m_lit))
+                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit)))
+                }),
         );
     }
     if indices.len() > shown {
@@ -667,16 +675,16 @@ fn albums_grid<'a>(
                 .no_shrink()
                 .p(TILE_PAD)
                 .gap(8.0)
-                .radius(18.0)
-                .bg(Color::WHITE.with_alpha(0.06 * lit))
+                .radius(12.0)
+                .bg(SURFACE_HOVER.with_alpha(lit))
                 .scale(press)
                 .child(cover)
                 .child(
                     col()
                         .w_full()
                         .gap(2.0)
-                        .child(text(album, bold(13.5, TEXT).lines(1)))
-                        .child(text(format!("{artist} · {}", song_count(members.len())), font(12.0, TEXT_SECONDARY).lines(1))),
+                        .child(text(album, font(13.0, TEXT).lines(1)))
+                        .child(text(format!("{artist} · {}", song_count(members.len())), font(11.5, TEXT_SECONDARY).lines(1))),
                 ),
         );
     }
@@ -689,6 +697,7 @@ fn album_detail<'a>(
     tracks: &[LocalTrack],
     album_name: &str,
     playing_id: Option<&str>,
+    usable: f32,
     action: &mut LocalAction,
 ) -> El<'a> {
     let mut members: Vec<usize> = tracks
@@ -710,25 +719,26 @@ fn album_detail<'a>(
 
     let art_id = members.iter().find(|&&idx| tracks[idx].has_art).map(|&idx| format!("local-art:{}", tracks[idx].id));
     let cover = match art_id.as_deref().and_then(|u| covers.get(u, 112.0, 112.0)) {
-        Some(img) => image(img).size(112.0, 112.0).radius(18.0).no_shrink(),
+        Some(img) => image(img).size(112.0, 112.0).radius(12.0).no_shrink(),
         None => row()
             .size(112.0, 112.0)
-            .radius(18.0)
+            .radius(12.0)
             .center()
             .no_shrink()
             .bg(SURFACE)
+            .stroke(1.0, BORDER_SUBTLE)
             .child(icon("album", 32.0, TEXT_TERTIARY)),
     };
     let artist = members.first().map(|&i| artist_label(&tracks[i])).unwrap_or("Unknown Artist");
 
     col()
         .w_full()
-        .gap(18.0)
+        .gap(16.0)
         .child(back_pill(ui, "Albums"))
         .child(
             row()
                 .w_full()
-                .gap(20.0)
+                .gap(18.0)
                 .align_center()
                 .child(cover)
                 .child(
@@ -736,12 +746,12 @@ fn album_detail<'a>(
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(6.0)
-                        .child(text(album_name.to_string(), bold(28.0, TEXT).tracking(-0.04).lines(2)))
-                        .child(text(format!("{artist} · {}", song_count(members.len())), font(13.5, TEXT_SECONDARY)))
-                        .child(detail_actions(ui).margin(6.0, 0.0, 0.0, 0.0)),
+                        .child(text(album_name.to_string(), bold(24.0, TEXT).lines(2)))
+                        .child(text(format!("{artist} · {}", song_count(members.len())), font(13.0, TEXT_SECONDARY)))
+                        .child(detail_actions(ui).margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
-        .child(track_list(ui, covers, tracks, &members, playing_id, "local-album-song", action))
+        .child(track_list(ui, covers, tracks, &members, playing_id, usable, "local-album-song", "local-album-more", action))
 }
 
 fn artists_list<'a>(
@@ -781,22 +791,22 @@ fn artists_list<'a>(
             row()
                 .id(me)
                 .w_full()
-                .gap(14.0)
-                .px(10.0)
-                .py(8.0)
-                .radius(16.0)
+                .gap(12.0)
+                .px(8.0)
+                .py(7.0)
+                .radius(10.0)
                 .align_center()
-                .bg(Color::WHITE.with_alpha(0.055 * lit))
+                .bg(SURFACE_HOVER.with_alpha(lit))
                 .child(avatar)
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(artist, bold(14.5, TEXT).lines(1)))
+                        .child(text(artist, font(13.5, TEXT).lines(1)))
                         .child(text(
                             format!("{} · {}", song_count(members.len()), count_label(albums.len(), "album", "albums")),
-                            font(12.5, TEXT_SECONDARY).lines(1),
+                            font(12.0, TEXT_SECONDARY).lines(1),
                         )),
                 )
                 .child(icon("chevron", 14.0, TEXT_TERTIARY)),
@@ -811,6 +821,7 @@ fn artist_detail<'a>(
     tracks: &[LocalTrack],
     artist_name: &str,
     playing_id: Option<&str>,
+    usable: f32,
     action: &mut LocalAction,
 ) -> El<'a> {
     let members: Vec<usize> = tracks
@@ -831,16 +842,16 @@ fn artist_detail<'a>(
 
     col()
         .w_full()
-        .gap(18.0)
+        .gap(16.0)
         .child(back_pill(ui, "Artists"))
         .child(
             col()
                 .gap(6.0)
-                .child(text(artist_name.to_string(), bold(30.0, TEXT).tracking(-0.04).lines(2)))
-                .child(text(song_count(members.len()), font(13.5, TEXT_SECONDARY)))
-                .child(detail_actions(ui).margin(6.0, 0.0, 0.0, 0.0)),
+                .child(text(artist_name.to_string(), bold(24.0, TEXT).lines(2)))
+                .child(text(song_count(members.len()), font(13.0, TEXT_SECONDARY)))
+                .child(detail_actions(ui).margin(4.0, 0.0, 0.0, 0.0)),
         )
-        .child(track_list(ui, covers, tracks, &members, playing_id, "local-artist-song", action))
+        .child(track_list(ui, covers, tracks, &members, playing_id, usable, "local-artist-song", "local-artist-more", action))
 }
 
 fn folders_view<'a>(
@@ -852,25 +863,22 @@ fn folders_view<'a>(
 ) -> El<'a> {
     let pill = |ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, label: &'static str, primary: bool| {
         let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.03, 0.96);
+        let press = bounce(ui, me, 1.0, 0.96);
         row()
             .id(me)
-            .gap(8.0)
-            .px(18.0)
-            .h(38.0)
-            .radius(19.0)
+            .gap(7.0)
+            .px(15.0)
+            .h(34.0)
+            .radius(17.0)
             .align_center()
-            .bg(if primary {
-                Color::WHITE
-            } else {
-                Color::WHITE.with_alpha(0.11 + 0.07 * lit)
-            })
+            .bg(if primary { ACCENT } else { SURFACE.lerp(SURFACE_HOVER, lit) })
+            .stroke(if primary { 0.0 } else { 1.0 }, if primary { Color::TRANSPARENT } else { BORDER_SUBTLE })
             .scale(press)
-            .child(icon(glyph, 14.0, if primary { Color::BLACK } else { TEXT }))
-            .child(text(label, bold(13.0, if primary { Color::BLACK } else { TEXT })))
+            .child(icon(glyph, 13.0, if primary { ACCENT_INK } else { TEXT }))
+            .child(text(label, bold(13.0, if primary { ACCENT_INK } else { TEXT })))
     };
 
-    let mut folder_card = col().w_full().radius(22.0).bg(Color::hex(0x1f1f22)).clip();
+    let mut folder_card = col().w_full().radius(14.0).bg(SURFACE).stroke(1.0, BORDER_SUBTLE).clip();
     if folders.is_empty() {
         folder_card = folder_card.child(
             text("No watched folders yet. Click Add folder or Scan whole OS to index your music in place.", font(13.0, TEXT_SECONDARY)).p(16.0),
@@ -942,7 +950,7 @@ fn folders_view<'a>(
         .child(folder_card);
 
     if !files.is_empty() {
-        let mut files_card = col().w_full().radius(22.0).bg(Color::hex(0x1f1f22)).clip();
+        let mut files_card = col().w_full().radius(14.0).bg(SURFACE).stroke(1.0, BORDER_SUBTLE).clip();
         for (i, file) in files.iter().enumerate() {
             let rm_id = id_at("local-rm-file", i);
             if ui.clicked(rm_id) {
@@ -1003,13 +1011,14 @@ fn back_pill<'a>(ui: &mut Ui, label: &'static str) -> El<'a> {
     row()
         .id(me)
         .self_start()
+        .h(32.0)
+        .px(12.0)
         .gap(6.0)
-        .px(14.0)
-        .py(8.0)
-        .radius(999.0)
+        .radius(16.0)
         .align_center()
-        .bg(Color::WHITE.with_alpha(0.10 + 0.07 * lit))
-        .child(icon("arrowLeft", 14.0, TEXT))
+        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
+        .stroke(1.0, BORDER_SUBTLE)
+        .child(icon("arrowLeft", 13.0, TEXT))
         .child(text(label, bold(13.0, TEXT)))
 }
 
@@ -1018,32 +1027,33 @@ fn detail_actions<'a>(ui: &mut Ui) -> El<'a> {
     let shuf = id("local-detail-shuffle");
     let shuf_lit = hover(ui, shuf);
     row()
-        .gap(10.0)
+        .gap(8.0)
         .child(
             row()
                 .id(play)
-                .gap(8.0)
-                .px(20.0)
-                .h(38.0)
-                .radius(19.0)
+                .gap(7.0)
+                .px(16.0)
+                .h(34.0)
+                .radius(17.0)
                 .align_center()
-                .bg(Color::WHITE)
-                .scale(bounce(ui, play, 1.03, 0.95))
-                .child(icon("play", 12.0, Color::BLACK))
-                .child(text("Play", bold(13.5, Color::BLACK))),
+                .bg(ACCENT)
+                .scale(bounce(ui, play, 1.0, 0.95))
+                .child(icon("play", 12.0, ACCENT_INK))
+                .child(text("Play", bold(13.0, ACCENT_INK))),
         )
         .child(
             row()
                 .id(shuf)
-                .gap(8.0)
-                .px(18.0)
-                .h(38.0)
-                .radius(19.0)
+                .gap(7.0)
+                .px(15.0)
+                .h(34.0)
+                .radius(17.0)
                 .align_center()
-                .bg(Color::WHITE.with_alpha(0.11 + 0.06 * shuf_lit))
-                .scale(bounce(ui, shuf, 1.03, 0.95))
+                .bg(SURFACE.lerp(SURFACE_HOVER, shuf_lit))
+                .stroke(1.0, BORDER_SUBTLE)
+                .scale(bounce(ui, shuf, 1.0, 0.95))
                 .child(icon("shuffle", 13.0, TEXT))
-                .child(text("Shuffle", bold(13.5, TEXT))),
+                .child(text("Shuffle", bold(13.0, TEXT))),
         )
 }
 

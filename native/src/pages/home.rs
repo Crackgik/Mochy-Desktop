@@ -1,4 +1,4 @@
-// the home page, a full bleed hero carousel and then youtube music's own home shelves over the ambient wash
+// the home page, a frameless full-bleed ambient hero banner and home shelves dissolving cleanly into PANEL
 
 use super::artwork::CoverStyle;
 use super::hero::{Hero, HeroAction, Personal};
@@ -6,21 +6,14 @@ use super::sections::{self, Look, Own, Row};
 use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
-use crate::gfx::{Backdrop, Color, Edge, Fill, Gpu, Rect, Renderer, RuntimeShader, Scene};
-use crate::theme::{bold, font, ACCENT, SURFACE, TEXT, TEXT_SECONDARY};
+use crate::gfx::{Color, Rect, Scene};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, id, row, text, El, Ui};
 use crate::widgets::bounce;
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
 use mochy_core::recommend::RowKind;
 use mochy_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
 use std::collections::HashMap;
-use std::rc::Rc;
-
-// the top bar's height, deep enough for the pill and sharp where it meets the page
-const TOP_BAR: f32 = 112.0;
-
-// the wash before any cover has loaded, mochy's own deep plum and rose dimmed like a cover's grid is
-const RESTING_GRID: [[f32; 3]; 4] = [[0.18, 0.08, 0.22], [0.32, 0.1, 0.2], [0.12, 0.06, 0.16], [0.24, 0.12, 0.1]];
 
 pub enum Feed {
     Loading,
@@ -31,7 +24,6 @@ pub enum Feed {
 pub struct Home {
     pub feed: Feed,
     pub hero: Hero,
-    ambient: Rc<RuntimeShader>,
     library: Option<LibrarySnapshot>,
     recommended: Recommended,
     // built once when the feed, library or recommendations change, never inside a frame
@@ -51,16 +43,15 @@ struct Recommended {
 }
 
 impl Home {
-    pub fn new(gpu: &Gpu, renderer: &mut Renderer) -> Result<Self, String> {
-        Ok(Self {
+    pub fn new() -> Self {
+        Self {
             feed: Feed::Loading,
             hero: Hero::new(greeting()),
-            ambient: renderer.shader(gpu, include_str!("../shaders/ambient.agsl"))?,
             library: None,
             recommended: Recommended::default(),
             rows: Vec::new(),
             rows_built: false,
-        })
+        }
     }
 
     // one kind of recommendation row landed, and an empty one is a failed request so the rows already shown stay
@@ -143,49 +134,29 @@ impl Home {
         self.hero.update(ui, current, playing, scroll_p, time)
     }
 
-    // the moving colour wash behind the page while it loads, and once the feed is in the page under the hero stays black
-    pub fn backdrop(&self, scene: &mut Scene, area: Rect, time: f32, grid: Option<&[f32]>) {
-        if matches!(self.feed, Feed::Ready(_)) {
-            return;
-        }
-        let s = scene.scale();
-        let wash = Rect::new(area.x, area.y, area.w, area.h.min(620.0));
-        let resting: Vec<f32> = (0..16).flat_map(|i| { let c = RESTING_GRID[i % 4]; [c[0], c[1], c[2], 1.0] }).collect();
-        let grid = grid.unwrap_or(&resting);
-        let ambient = self.ambient.effect().float2("resolution", wash.w * s, wash.h * s).float("time", time).floats("grid", grid);
-        // quarter resolution is still well above the 4x4 grid's frequency and cuts ambient gpu work by four
-        scene.shader_scaled(wash, ambient, 0.25);
-        let fade = Fill::Linear { from: (0.0, wash.y), to: (0.0, wash.bottom()), start: Color::BLACK.with_alpha(0.25), end: Color::BLACK };
-        scene.fill(wash, 0.0, fade);
-    }
-
-    // the page under the pill, sharp where it meets the content and blurring harder toward the window edge
-    pub fn top_bar(&self, scene: &mut Scene, area: Rect) {
-        let bar = Rect::new(area.x, area.y, area.w, TOP_BAR);
-        scene.backdrop(Backdrop::progressive(bar, 48.0, Edge::Top));
-        let scrim = Fill::Linear { from: (0.0, bar.y), to: (0.0, bar.bottom()), start: Color::BLACK.with_alpha(0.45), end: Color::TRANSPARENT };
-        scene.fill(bar, 0.0, scrim);
-    }
+    // the frameless hero banner owns the full-bleed ambient backdrop and dissolve into PANEL
+    pub fn backdrop(&self, _scene: &mut Scene, _area: Rect, _tint: Option<Color>) {}
 
     #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> El<'a> {
         let scroll_y = ui.scroll_offset(id("home"));
-        let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, 78.0, 0.0);
+        let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0);
         match &self.feed {
             Feed::Loading => {
                 let hero_h = Hero::height(viewport_h);
-                page.child(div().w_full().h(hero_h).no_shrink().bg(SURFACE.with_alpha(0.45)))
+                let base_bg = if crate::system::MOBILE { BG } else { PANEL };
+                page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg))
                     .children((0..3).map(|i| skeleton_shelf(i, frame)))
             }
-            Feed::Failed => page.pad(96.0, 0.0, 78.0, 0.0).child(failed(ui, frame)),
+            Feed::Failed => page.child(failed(ui, frame)),
             Feed::Ready(home) => {
                 let hero_h = Hero::height(viewport_h);
                 let hero = self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time);
                 // only build shelves overlapping the viewport plus a generous overscan, replacing far ones with exact-height spacers
                 let vis_top = scroll_y - 360.0;
                 let vis_bot = scroll_y + viewport_h + 360.0;
-                let mut y = hero_h - 6.0;
-                let mut body = col().margin(-6.0, 0.0, 0.0, 0.0);
+                let mut y = hero_h;
+                let mut body = col();
                 if self.rows_built {
                     for (i, row) in self.rows.iter().enumerate() {
                         let h = shelves::shelf_height(&row.section, row.look);
@@ -218,12 +189,12 @@ fn skeleton_shelf<'a>(index: usize, frame: &Frame) -> El<'a> {
     let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(6.0).bg(SURFACE);
     let mut cards = row().align_start().gap(16.0).pad(2.0, 0.0, 6.0, frame.content_x).clip();
     for _ in 0..8 {
-        cards = cards.child(col().gap(8.0).p(7.0).child(block(138.0, 138.0).radius(12.0)).child(block(110.0, 12.0)).child(block(70.0, 10.0)));
+        cards = cards.child(col().gap(8.0).p(6.0).child(block(126.0, 126.0).radius(10.0)).child(block(104.0, 12.0)).child(block(68.0, 10.0)));
     }
     col()
-        .pad(14.0, 0.0, 20.0, 0.0)
+        .pad(12.0, 0.0, 16.0, 0.0)
         .opacity(1.0 - index as f32 * 0.25)
-        .child(block(160.0, 18.0).margin(5.0, 0.0, 15.0, frame.content_x))
+        .child(block(150.0, 18.0).margin(4.0, 0.0, 10.0, frame.content_x))
         .child(cards)
 }
 
@@ -233,10 +204,10 @@ fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
     let press = bounce(ui, retry, 1.04, 0.94);
     col()
         .gap(8.0)
-        .pad(12.0, frame.gutter, 0.0, frame.content_x)
+        .pad(frame.top + 12.0, frame.gutter, 0.0, frame.content_x)
         .child(text("Couldn't load your home.", bold(20.0, TEXT)))
         .child(text("Check your connection and try again.", font(14.0, TEXT_SECONDARY)))
-        .child(row().id(retry).self_start().h(34.0).px(18.0).radius(17.0).margin(8.0, 0.0, 0.0, 0.0).bg(ACCENT).scale(press).child(text("Try again", bold(13.0, TEXT))))
+        .child(row().id(retry).self_start().h(34.0).px(18.0).radius(17.0).margin(8.0, 0.0, 0.0, 0.0).bg(ACCENT).scale(press).child(text("Try again", bold(13.0, ACCENT_INK))))
 }
 
 // says hello with the name from this computer's account, or a plain welcome when there's no name

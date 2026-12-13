@@ -1,8 +1,9 @@
 // the full player's volume, a speaker disc that opens into a tall pill slider when it's tapped or dragged, with the level beside it
 
+use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::bold;
+use crate::theme::{bold, ACCENT, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{div, icon, id, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -20,7 +21,6 @@ const HOLD_WANTED: f32 = 1.5;
 // the device output page's flat bar
 const BAR_HEIGHT: f32 = 22.0;
 
-#[derive(Default)]
 pub(crate) struct VolumeUi {
     open: bool,
     touched_at: f32,
@@ -38,6 +38,28 @@ pub(crate) struct VolumeUi {
     wanted_until: f32,
     // the device output page's bar moved in this drag, kept apart from the pill so neither settles the other's drag
     bar_unsaved: bool,
+    // the bottom bar's horizontal slider drag state and pre-mute memory
+    mini_unsaved: bool,
+    prev_volume: f32,
+}
+
+impl Default for VolumeUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            touched_at: 0.0,
+            drawn_at: 0.0,
+            nudge: None,
+            unsaved: false,
+            restored: false,
+            wanted: None,
+            sent_at: 0.0,
+            wanted_until: 0.0,
+            bar_unsaved: false,
+            mini_unsaved: false,
+            prev_volume: 0.7,
+        }
+    }
 }
 
 impl Shell {
@@ -130,20 +152,25 @@ pub(super) fn control<'a>(shell: &mut Shell, ui: &mut Ui, animate: bool) -> El<'
     let t = ui.anim(sub(me, 20), if shell.volume.open { 1.0 } else { 0.0 }, if animate && !reopened { 0.34 } else { 0.0 }, Curve::Ios);
     let held = ui.anim(sub(me, 21), if dragging { 1.0 } else { 0.0 }, 0.2, Curve::Ease);
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.06, 0.92);
+    let press = bounce(ui, me, 1.0, 0.92);
     let height = WIDTH + (OPEN_HEIGHT - WIDTH) * t;
     let speaker = if level <= 0.001 { "mute" } else { "volume" };
+    let glass_on = blur_enabled(&shell.settings);
 
-    let pill = div()
+    let mut pill = div()
         .id(me)
         .size(WIDTH, height)
         .radius(WIDTH * 0.5)
         .no_shrink()
         .clip()
-        .bg(Color::WHITE.with_alpha(0.18 + 0.1 * lit))
+        .bg(if glass_on { GLASS_TINT.lerp(Color::WHITE, 0.08 * lit) } else { SURFACE.lerp(SURFACE_HOVER, lit) })
+        .stroke(1.0, BORDER_GLASS)
         .scale(press + (1.0 - press) * t)
         .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(height * level).bg(Color::WHITE.with_alpha((0.3 + 0.2 * held) * t)))
         .child_if(t < 0.99, || row().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(WIDTH).center().child(icon(speaker, 15.0, Color::WHITE.with_alpha(1.0 - t))));
+    if glass_on {
+        pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
+    }
     let percent = format!("{}%", (level * 100.0).round() as i32);
     row()
         .gap(10.0)
@@ -192,6 +219,82 @@ pub(super) fn bar<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 // true while the pill is open, so the corner buttons stay up around it
 pub(super) fn is_open(shell: &Shell) -> bool {
     shell.volume.open
+}
+
+// compact horizontal mute button + slider for the docked bottom player bar
+pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let mute_id = id("pill-mute");
+    let bar_id = id("pill-volume");
+    let now = ui.time();
+
+    if ui.clicked(mute_id) {
+        let cur = shell.shown_volume();
+        let next = if cur <= 0.001 {
+            shell.volume.prev_volume.clamp(0.1, 1.0)
+        } else {
+            shell.volume.prev_volume = cur;
+            0.0
+        };
+        shell.move_volume(next, now);
+        shell.settle_volume(now);
+    }
+
+    if ui.dragging(bar_id) || ui.clicked(bar_id) {
+        if let (Some(r), Some((px, _))) = (ui.rect(bar_id), ui.input.pointer) {
+            let level = ((px - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+            if (level - shell.shown_volume()).abs() > 0.001 {
+                shell.move_volume(level, now);
+                shell.volume.mini_unsaved = true;
+            }
+        }
+    } else if shell.volume.mini_unsaved {
+        shell.volume.mini_unsaved = false;
+        shell.settle_volume(now);
+    } else if now > shell.volume.wanted_until {
+        shell.volume.wanted = None;
+    }
+
+    let level = shell.shown_volume().clamp(0.0, 1.0);
+    let mute_lit = hover(ui, mute_id);
+    let bar_lit = hover(ui, bar_id).max(if ui.dragging(bar_id) { 1.0 } else { 0.0 });
+    let speaker = if level <= 0.001 { "mute" } else { "volume" };
+    let track_h = 3.0 + 2.0 * bar_lit;
+
+    row()
+        .gap(4.0)
+        .align_center()
+        .no_shrink()
+        .child(
+            row()
+                .id(mute_id)
+                .size(28.0, 28.0)
+                .radius(8.0)
+                .center()
+                .no_shrink()
+                .bg(SURFACE_HOVER.with_alpha(mute_lit))
+                .child(icon(speaker, 14.0, TEXT_SECONDARY.lerp(TEXT, mute_lit))),
+        )
+        .child(
+            div()
+                .id(bar_id)
+                .w(72.0)
+                .h(20.0)
+                .no_shrink()
+                .child(
+                    div()
+                        .absolute(Some((20.0 - track_h) * 0.5), Some(0.0), None, Some(0.0))
+                        .h(track_h)
+                        .radius(track_h * 0.5)
+                        .bg(Color::WHITE.with_alpha(0.14))
+                        .clip()
+                        .child(
+                            div()
+                                .absolute(Some(0.0), None, Some(0.0), Some(0.0))
+                                .w_pct(level)
+                                .bg(ACCENT.with_alpha(0.88 + 0.12 * bar_lit)),
+                        ),
+                ),
+        )
 }
 
 // seconds until an open pill folds itself away, so the event loop wakes for it

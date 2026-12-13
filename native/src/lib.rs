@@ -83,8 +83,8 @@ const FLING_STOP: f32 = 24.0;
 // a finger resting this long before it lifts means the list should stay put instead of gliding
 const FLING_HOLD: Duration = Duration::from_millis(70);
 
-// the strip along the top that drags the window anywhere no button sits, covering the full height of the floating pill
-const DRAG_STRIP: f32 = 76.0;
+// the strip along the top that drags the window anywhere no button sits
+const DRAG_STRIP: f32 = 44.0;
 
 // the keyboard's play, pause, stop and skip keys, as the shell's shortcut names
 fn media_shortcut(key: &Key) -> Option<&'static str> {

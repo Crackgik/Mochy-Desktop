@@ -2,19 +2,19 @@
 
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{GLASS_BLUR, GLASS_SATURATION};
+use crate::theme::{BORDER_SUBTLE, SURFACE_HOVER};
 use crate::ui::{icon, id, row, Curve, Id, Ui};
 use crate::widgets::{bounce, hover};
 
-const BUTTON: f32 = 28.0;
-const GAP: f32 = 3.0;
+const BUTTON: f32 = 24.0;
+const GAP: f32 = 4.0;
 const PAD_X: f32 = 4.0;
 const PAD_Y: f32 = 3.0;
-const TOP: f32 = 14.0;
-const RIGHT: f32 = 16.0;
+const TOP: f32 = 12.0;
+const RIGHT: f32 = 14.0;
 const CAPSULE_W: f32 = BUTTON * 3.0 + GAP * 2.0 + PAD_X * 2.0;
 const CAPSULE_H: f32 = BUTTON + PAD_Y * 2.0;
-const CAPSULE_BG: Color = Color::rgba(20.0 / 255.0, 20.0 / 255.0, 22.0 / 255.0, 0.58);
+const CAPSULE_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 0.86);
 const CLOSE_RED: Color = Color::hex(0xe5484d);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,10 +67,8 @@ pub(super) fn draw(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .gap(GAP)
         .pad(PAD_Y, PAD_X, PAD_Y, PAD_X)
         .radius(CAPSULE_H * 0.5)
-        .glass(GLASS_BLUR, GLASS_SATURATION)
         .bg(CAPSULE_BG)
-        .stroke(0.75, Color::WHITE.with_alpha(0.09))
-        .shadow(8.0, 20.0, Color::BLACK.with_alpha(0.35))
+        .stroke(1.0, BORDER_SUBTLE)
         .opacity(alpha)
         .child(button(ui, id("win-min"), "winMin", false))
         .child(button(ui, id("win-max"), max_glyph, false))
@@ -81,7 +79,7 @@ pub(super) fn draw(shell: &Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 fn button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, close: bool) -> crate::ui::El<'a> {
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.88);
-    let bg = if close { CLOSE_RED.with_alpha(0.92 * lit) } else { Color::WHITE.with_alpha(0.14 * lit) };
+    let bg = if close { CLOSE_RED.with_alpha(0.92 * lit) } else { SURFACE_HOVER.with_alpha(lit) };
     row()
         .id(me)
         .size(BUTTON, BUTTON)
@@ -89,5 +87,5 @@ fn button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, close: bool) -> crate::u
         .center()
         .bg(bg)
         .scale(press)
-        .child(icon(glyph, 12.0, Color::WHITE.with_alpha(0.84 + 0.16 * lit)))
+        .child(icon(glyph, 11.0, Color::WHITE.with_alpha(0.80 + 0.20 * lit)))
 }
