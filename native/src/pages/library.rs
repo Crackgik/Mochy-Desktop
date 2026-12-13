@@ -420,9 +420,22 @@ fn song_list<'a>(
                 .child(row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, TEXT_TERTIARY))))
                 .child(art)
                 .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, TEXT).lines(1))).child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))))
-                .child_if(show_album, || text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
-                .child_opt(dur.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink()))
-                .child_if(lit > 0.01, || {
+                .child_if(show_album, || {
+                    row()
+                        .w(album_w)
+                        .no_shrink()
+                        .min_w(0.0)
+                        .clip()
+                        .child(text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
+                })
+                .child(
+                    row()
+                        .w(44.0)
+                        .no_shrink()
+                        .justify_end()
+                        .child_opt(dur.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink())),
+                )
+                .child(
                     row()
                         .id(more)
                         .size(28.0, 28.0)
@@ -431,8 +444,8 @@ fn song_list<'a>(
                         .no_shrink()
                         .opacity(lit)
                         .bg(SURFACE_HOVER.with_alpha(m_lit))
-                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit)))
-                }),
+                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit))),
+                ),
         );
     }
     list
