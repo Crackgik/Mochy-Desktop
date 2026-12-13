@@ -316,13 +316,18 @@ impl Shell {
         self.canvas_bg = None;
         self.yt_video_image = None;
         self.yt_ambient.reset();
-        if self.hidden || self.restricted {
-            // defer lyrics and video fetches until the window comes back so background playback stays tiny
+        if self.hidden {
             self.lyrics = LyricsState::Nothing;
+        } else {
+            // an unfocused window can still be visible on another monitor, so fetch lyrics right away
+            self.lyrics = LyricsState::Finding;
+            self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
+        }
+        if self.hidden || self.restricted {
+            // defer video fetches until the window comes back so background playback stays tiny
             self.bg_media_pending = true;
         } else {
             self.bg_media_pending = false;
-            self.backend.lyrics(song.clone(), crate::backend::LyricsPick::Usual);
             let hq = canvas_high_quality(&self.settings);
             if animated_covers_enabled(&self.settings) {
                 self.backend.canvas(song.clone(), hq);
@@ -330,7 +335,6 @@ impl Shell {
             if yt_video_enabled(&self.settings) {
                 self.backend.video_stream(song.clone(), hq);
             }
-            self.lyrics = LyricsState::Finding;
         }
         self.lyrics_source = None;
         if let Some((done, started, heard)) = self.integrations.take_listen() {
