@@ -69,6 +69,20 @@ pub(crate) fn pick_file_now(_title: &str, _kind: &str, _extensions: &[&str]) -> 
 pub(crate) async fn pick_folder(_title: &str) -> Option<PathBuf> {
     None
 }
+#[cfg(target_os = "android")]
+pub(crate) fn android_music_folders() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = vec![PathBuf::from("/storage/emulated/0/Music"), PathBuf::from("/storage/emulated/0/Download")];
+    if let Ok(entries) = std::fs::read_dir("/storage") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "emulated" || name == "self" {
+                continue;
+            }
+            candidates.push(entry.path().join("Music"));
+        }
+    }
+    candidates.into_iter().filter(|p| std::fs::read_dir(p).is_ok()).collect()
+}
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) async fn save_file(_title: &str, _name: &str, _kind: &str, _extensions: &[&str]) -> Option<PathBuf> {
