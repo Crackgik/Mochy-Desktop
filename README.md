@@ -23,7 +23,7 @@
   <a href="https://github.com/realidkroo/mochy-music">
     <img src="https://shieldcn.dev/badge/Android-Get%20the%20app-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=android&logoColor=a6e3a1" alt="Mochy for Android">
   </a>
-  <a href="https://discord.gg/4DAafDMxZb">
+  <a href="https://youtu.be/QDia3e12czc?si=JnXzcG0Nh5_5nAc-">
     <img src="https://shieldcn.dev/badge/Discord-Join%20Server-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=discord&logoColor=b4befe" alt="Mochy's Bar">
   </a>
 </p>
