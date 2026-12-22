@@ -9,13 +9,13 @@
 
 <p align="center">
   <a href="https://github.com/ryukeicii/Mochy-Desktop/releases">
-    <img src="https://shieldcn.dev/github/downloads/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="Downloads">
+    <img src="https://shieldcn.dev/github/downloads/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="idi nahuy">
   </a>
   <a href="https://github.com/ryukeicii/Mochy-Desktop/stargazers">
-    <img src="https://shieldcn.dev/github/stars/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="Stars">
+    <img src="https://shieldcn.dev/github/stars/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="rickroll">
   </a>
   <a href="https://github.com/ryukeicii/Mochy-Desktop/releases/latest">
-    <img src="https://shieldcn.dev/github/release/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="Release">
+    <img src="https://shieldcn.dev/github/release/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="oh shti
   </a>
   <a href="#hhhh-how-to-install-3">
     <img src="https://shieldcn.dev/badge/Desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=94e2d5" alt="macOS, Windows and Linux">
