@@ -1,3 +1,9 @@
+mod bring_in;
+mod keep_in_step;
+mod who;
+
+pub use bring_in::{Arrival, Brought, NewList};
+
 use crate::lyrics::models::LyricsProvider;
 use crate::youtube::models::SongItem;
 use chrono::{Datelike, Local, TimeZone, Utc};
@@ -384,6 +390,9 @@ pub struct PlaylistSummary {
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    // kept in step with a playlist on youtube music
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_youtube: bool,
     // a device's playlist the listener chose to see among their own playlists and in the sidebar
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_my_playlists: bool,
@@ -1285,6 +1294,7 @@ impl Library {
                     description: p.description.clone(),
                     device_name: None,
                     device_id: None,
+                    on_youtube: p.youtube_id().is_some(),
                     in_my_playlists: false,
                 }
             })
@@ -1310,6 +1320,7 @@ impl Library {
                 description: p.description.clone(),
                 device_name: Some(p.device_name.clone()),
                 device_id: Some(p.device_id.clone()),
+                on_youtube: false,
                 in_my_playlists: store.shown_mirrored.contains(&p.id),
             })
             .collect();

@@ -502,7 +502,7 @@ pub fn local_address() -> Option<String> {
     lan_ipv4_addrs().into_iter().next().map(|ip| ip.to_string())
 }
 
-fn pref_get<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
+pub(crate) fn pref_get<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
     let mut cur = root;
     for &key in path {
         cur = cur.get(key)?;
@@ -510,7 +510,7 @@ fn pref_get<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
     Some(cur)
 }
 
-fn pref_set(settings: &mut AppSettings, path: &[&str], value: Value) {
+pub(crate) fn pref_set(settings: &mut AppSettings, path: &[&str], value: Value) {
     if !settings.prefs.is_object() {
         settings.prefs = json!({});
     }
@@ -526,7 +526,7 @@ fn pref_set(settings: &mut AppSettings, path: &[&str], value: Value) {
     }
 }
 
-fn effective_profile_name(settings: &AppSettings) -> String {
+pub(crate) fn effective_profile_name(settings: &AppSettings) -> String {
     let from_prefs = pref_get(&settings.prefs, &["profile", "name"])
         .and_then(Value::as_str)
         .map(str::trim)
@@ -537,7 +537,7 @@ fn effective_profile_name(settings: &AppSettings) -> String {
     }
 }
 
-fn avatar_mime_from_bytes(bytes: &[u8]) -> (&'static str, &'static str) {
+pub(crate) fn avatar_mime_from_bytes(bytes: &[u8]) -> (&'static str, &'static str) {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         ("image/png", "png")
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
@@ -2309,7 +2309,7 @@ impl LinkHub {
         }
     }
 
-    // pulls the paired phone's username and profile photo so onboarding and Profiles reflect the phone profile
+    // pulls the paired phone's username and profile photo so the profile here looks like the one on the phone
     pub async fn sync_profile_from_device(&self, id: &str) -> Result<(), String> {
         let device = self.store.read().await.devices.iter().find(|d| d.id == id).cloned().ok_or("Not paired")?;
         if self.live_device(id).await.and_then(|l| l.user).is_none() {
