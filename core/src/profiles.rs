@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const PASSCODE_LENGTH: usize = 6;
 const ROUNDS: u32 = 120_000;
@@ -11,6 +11,10 @@ const FREE_TRIES: u32 = 5;
 const FIRST_WAIT_MS: i64 = 30_000;
 const LONGEST_WAIT_MS: i64 = 15 * 60_000;
 pub const PRIMARY: &str = "primary";
+// an empty file that says setup already ran on this computer
+const SET_UP: &str = "setup.done";
+// a note naming the folder the data lives in, when another one was picked while installing
+const MOVED: &str = "data-folder.txt";
 
 // a passcode as it's kept, never the digits, only a slow salted hash of them
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,12 +62,71 @@ pub enum Check {
     Waiting { until_ms: i64 },
 }
 
-// the folder every profile lives under, and the first one's data stays right here so nothing moves for people upgrading
-pub fn base_dir() -> PathBuf {
+// where mochy always looks first, it holds the lock and the note that the data is somewhere else
+pub fn home_dir() -> PathBuf {
     let folder = if std::env::var("MOCHY_TOUR_DIR").is_ok() { "Mochy-tour" } else { "Mochy" };
     // android has no shared data folder, so the app hands over its own private one
     let root = std::env::var_os("MOCHY_DATA_DIR").map(PathBuf::from).or_else(dirs::data_dir);
     root.unwrap_or_else(|| PathBuf::from(".")).join(folder)
+}
+
+// the folder every profile lives under, and the first one's data stays right here so nothing moves for people upgrading
+pub fn base_dir() -> PathBuf {
+    let home = home_dir();
+    moved_to(&home).unwrap_or(home)
+}
+
+// only a full path counts, so a damaged note never sends the library somewhere odd
+fn moved_to(home: &Path) -> Option<PathBuf> {
+    let folder = PathBuf::from(fs::read_to_string(home.join(MOVED)).ok()?.trim());
+    folder.is_absolute().then_some(folder)
+}
+
+// the data folder when the drive it's on isn't there, since opening anyway would look like an empty library
+pub fn unplugged() -> Option<PathBuf> {
+    let folder = moved_to(&home_dir())?;
+    let drive = folder.ancestors().last()?;
+    (!drive.exists()).then_some(folder)
+}
+
+// uses this folder for the data from now on, only for a computer without a library yet since saved covers remember their full path
+pub fn keep_data_in(folder: &Path) -> std::io::Result<()> {
+    point_at(&home_dir(), folder)
+}
+
+fn point_at(home: &Path, folder: &Path) -> std::io::Result<()> {
+    let name = folder.to_str().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(folder)?;
+    // proves mochy can write there before anything points at it
+    let probe = folder.join(".mochy-probe");
+    fs::write(&probe, "")?;
+    fs::remove_file(&probe)?;
+    if folder != home {
+        fs::create_dir_all(home)?;
+        return fs::write(home.join(MOVED), name);
+    }
+    match fs::remove_file(home.join(MOVED)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+// true on a computer that never had mochy, so there's no library, no profile list and setup never finished
+pub fn first_run() -> bool {
+    never_used(&base_dir())
+}
+
+// a folder that can't be read counts as used, so nobody with a library is ever greeted as new
+fn never_used(base: &Path) -> bool {
+    let known = ["Library.json", "profiles/registry.json", SET_UP];
+    !known.iter().any(|name| base.join(name).try_exists().unwrap_or(true))
+}
+
+// remembers that setup is done, even for someone who closes the app before their library has anything in it
+pub fn mark_set_up() -> std::io::Result<()> {
+    let base = base_dir();
+    fs::create_dir_all(&base)?;
+    fs::write(base.join(SET_UP), "")
 }
 
 fn registry_path() -> PathBuf {
@@ -241,6 +304,43 @@ fn matches(secret: &str, stored: &SaltedHash) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_data_folder_is_followed_until_it_is_put_back() {
+        let root = std::env::temp_dir().join(format!("mochy-data-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (home, picked) = (root.join("home"), root.join("picked").join("Mochy"));
+        assert_eq!(moved_to(&home), None);
+        point_at(&home, &picked).unwrap();
+        assert_eq!(moved_to(&home), Some(picked.clone()));
+        assert_eq!(fs::read_dir(&picked).unwrap().count(), 0);
+        point_at(&home, &home).unwrap();
+        point_at(&home, &home).unwrap();
+        assert_eq!(moved_to(&home), None);
+        fs::write(home.join(MOVED), "not/a/full/path").unwrap();
+        assert_eq!(moved_to(&home), None);
+        // a file in the way means nothing can be saved there, so nothing may point at it
+        fs::remove_file(home.join(MOVED)).unwrap();
+        fs::write(root.join("file"), "").unwrap();
+        assert!(point_at(&home, &root.join("file")).is_err());
+        assert_eq!(moved_to(&home), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_an_untouched_folder_is_a_first_run() {
+        let base = std::env::temp_dir().join(format!("mochy-first-run-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        assert!(never_used(&base));
+        fs::create_dir_all(base.join("profiles")).unwrap();
+        assert!(never_used(&base));
+        for used in ["Library.json", "profiles/registry.json", SET_UP] {
+            fs::write(base.join(used), "").unwrap();
+            assert!(!never_used(&base), "{used}");
+            fs::remove_file(base.join(used)).unwrap();
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn passcodes_are_hashed_and_checked() {
