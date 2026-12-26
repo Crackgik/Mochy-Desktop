@@ -515,3 +515,45 @@ fn spread(stereo: &[f32], channels: usize, out: &mut Vec<f32>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mochy_core::modules;
+
+    // run by hand with a module link in MOCHY_TEST_MODULE, it needs the network
+    #[test]
+    #[ignore]
+    fn a_song_in_pieces_plays_and_seeks() {
+        let link = std::env::var("MOCHY_TEST_MODULE").expect("a module link");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::new();
+        let module = runtime.block_on(modules::fetch(&http, &std::env::temp_dir(), &link)).unwrap().remove(0);
+        for (artist, title, seconds) in [("Coldplay", "Yellow", 267), ("Raim Laode", "Raim Laode - Lesung Pipi (Official Music Video)", 231)] {
+            let track = modules::Track { title: title.into(), artist: artist.into(), album: None, duration_secs: Some(seconds) };
+            let asked = std::time::Instant::now();
+            let found = runtime.block_on(modules::find_stream(&http, &module, &track)).unwrap();
+            let pieces = found.pieces.expect("pieces");
+            println!("{title}, {} at {:?}, {} pieces, found in {:.1?}", found.format, found.sample_rate, pieces.urls.len(), asked.elapsed());
+            let buffer = StreamBuffer::new();
+            buffer.set_total(pieces.size);
+            buffer.push(&found.start);
+            let filling = buffer.clone();
+            let asking = http.clone();
+            runtime.spawn(async move {
+                let whole = modules::dash::fetch(asking, pieces.urls, |bytes| { filling.push(bytes); true }).await;
+                filling.finish(whole);
+            });
+            let mut session = open(buffer.clone(), 48_000).unwrap();
+            println!("  first sound after {:.1?}, {:?}", asked.elapsed(), session.meta);
+            assert!(session.next_stereo().is_some_and(|sound| !sound.is_empty()));
+            assert!(session.seek(120.0) && session.next_stereo().is_some());
+            assert!(session.seek(30.0));
+            let mut frames = 0;
+            while let Some(sound) = session.next_stereo() {
+                frames += sound.len() / 2;
+            }
+            println!("  {} KB, {:.1} s of sound after 30 s", buffer.len() / 1024, frames as f64 / 48_000.0);
+        }
+    }
+}

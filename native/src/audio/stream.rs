@@ -70,6 +70,10 @@ impl StreamBuffer {
             if let Ok(mut b) = bytes.lock() {
                 b.done = true;
                 b.failed = !ok || b.dropped;
+                // a song that came in pieces only had a guessed size until now
+                if !b.failed {
+                    b.total = Some(b.data.len() as u64);
+                }
             }
             arrived.notify_all();
         }
@@ -108,6 +112,17 @@ impl StreamBuffer {
         match &self.backing {
             Backing::Memory { bytes, .. } => bytes.lock().map(|b| b.done && !b.failed || b.data.len() >= bytes_needed).unwrap_or(false),
             Backing::File { .. } => true,
+        }
+    }
+
+    // how much of the song is here, from nothing at 0 to all of it at 1
+    pub fn share(&self) -> f64 {
+        let Backing::Memory { bytes, .. } = &self.backing else { return 1.0 };
+        let Ok(b) = bytes.lock() else { return 0.0 };
+        match b.total {
+            _ if b.done => 1.0,
+            Some(total) if total > 0 => (b.data.len() as f64 / total as f64).min(1.0),
+            _ => 0.0,
         }
     }
 
