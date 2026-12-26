@@ -9,7 +9,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod built_in;
+pub mod dash;
+pub mod own_copy;
+pub mod pack;
+pub mod sources;
+
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_DOWNLOAD: usize = 130 * 1024 * 1024;
 const PUBLIC_CATALOG: &str = "https://raw.githubusercontent.com/realidkroo/Mochy-Music/main/modules/catalog.json";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -61,7 +68,7 @@ fn parse_catalog(bytes: &[u8]) -> Result<Vec<CatalogEntry>, String> {
 pub struct Setting {
     pub key: String,
     pub label: String,
-    // select, toggle or text
+    // select, toggle, color, range, secret or text, and a range keeps its least, most and step in the options
     pub kind: String,
     pub default: String,
     pub options: Vec<String>,
@@ -99,11 +106,58 @@ pub struct Module {
     pub theme: Option<Value>,
     pub enabled: bool,
     pub added_at: i64,
+    // where a new copy of it can be looked for, the link it was added from
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+// the two shelves a module can sit on
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shelf {
+    Sources,
+    Looks,
 }
 
 impl Module {
+    pub fn shelf(&self) -> Shelf {
+        if self.is_look() || (self.has_shader() && !self.plays_songs() && !self.has_lyrics()) { Shelf::Looks } else { Shelf::Sources }
+    }
+
+    pub fn is_look(&self) -> bool {
+        self.theme.is_some()
+    }
+
+    pub fn is_built_in(&self) -> bool {
+        built_in::is_built_in(&self.id)
+    }
+
+    // the name of the stylesheet a look brings, none for the phone's kind of look
+    pub fn stylesheet_name(&self) -> Option<&str> {
+        self.theme.as_ref()?.pointer("/look/style")?.as_str()
+    }
+
+    // the stylesheet itself, whether it came with the app or sits in a folder
+    pub fn stylesheet(&self) -> Option<String> {
+        let path = self.stylesheet_name()?;
+        if self.is_built_in() {
+            return built_in::file(&self.id, path).map(str::to_string);
+        }
+        std::fs::read_to_string(self.theme_asset(path)?).ok()
+    }
+
+    // the day it was added, none for one that came with the app
+    pub fn added_on(&self) -> Option<String> {
+        let day = chrono::DateTime::from_timestamp_millis(self.added_at).filter(|_| self.added_at > 0)?;
+        Some(day.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+    }
+
+    // a setting as it stands, the module's own default when nobody picked anything
+    pub fn value(&self, setting: &Setting) -> String {
+        self.values.get(&setting.key).cloned().unwrap_or_else(|| setting.default.clone())
+    }
+
     pub fn plays_songs(&self) -> bool {
-        (self.has_http_endpoint("search") || self.has_http_endpoint("stream"))
+        sources::is_native(&self.id) || (self.has_http_endpoint("search") || self.has_http_endpoint("stream"))
             && self.resources.iter().any(|r| r == "search" || r == "stream")
     }
 
@@ -176,7 +230,7 @@ fn is_http(s: &str) -> bool {
 }
 
 // the song mochy wants, as a module is asked about it
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Track {
     pub title: String,
     pub artist: String,
@@ -185,11 +239,16 @@ pub struct Track {
 }
 
 // a stream a module found, ready to download and play
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Found {
     pub url: String,
     pub module: String,
     pub format: String,
+    pub sample_rate: Option<i64>,
+    pub seconds: Option<i64>,
+    // a song that comes in pieces, with the first one already here
+    pub pieces: Option<dash::Pieces>,
+    pub start: Vec<u8>,
 }
 
 fn store_path(dir: &Path) -> PathBuf {
@@ -201,24 +260,72 @@ fn modules_dir(dir: &Path) -> PathBuf {
 }
 
 pub fn load(dir: &Path) -> Vec<Module> {
-    std::fs::read_to_string(store_path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let mut modules = std::fs::read_to_string(store_path(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    built_in::refresh(&mut modules);
+    settle(&mut modules);
+    modules
+}
+
+// there's always exactly one look on, and the app's own one steps in when no other is
+pub fn settle(modules: &mut [Module]) {
+    let mut found = false;
+    for module in modules.iter_mut().rev().filter(|module| module.is_look()) {
+        module.enabled &= !found;
+        found |= module.enabled;
+    }
+    if !found {
+        if let Some(own) = modules.iter_mut().find(|module| module.id == built_in::DEFAULT_LOOK) {
+            own.enabled = true;
+        }
+    }
+    // home, search and the library all come from here, so there'd be nothing left without it
+    if let Some(youtube) = modules.iter_mut().find(|module| module.id == built_in::YOUTUBE_MUSIC) {
+        youtube.enabled = true;
+    }
+}
+
+// the sources that are ready to be asked for a song, the ones above youtube music first and then the ones below it, and one picked by hand goes in front of them all
+pub fn around_youtube(modules: &[Module], picked: Option<&str>) -> (Vec<Module>, Vec<Module>) {
+    let youtube = modules.iter().position(|module| module.id == built_in::YOUTUBE_MUSIC).unwrap_or(modules.len());
+    let ready = |some: &[Module]| -> Vec<Module> { some.iter().filter(|module| module.enabled && module.plays_songs() && module.missing().is_none()).cloned().collect() };
+    let (mut above, mut below) = (ready(&modules[..youtube]), ready(&modules[youtube..]));
+    if picked == Some(built_in::YOUTUBE_MUSIC) {
+        above.append(&mut below);
+        return (Vec::new(), above);
+    }
+    if let Some(at) = below.iter().position(|module| Some(module.id.as_str()) == picked) {
+        above.insert(0, below.remove(at));
+    } else if let Some(at) = above.iter().position(|module| Some(module.id.as_str()) == picked) {
+        above[..=at].rotate_right(1);
+    }
+    (above, below)
 }
 
 pub fn save(dir: &Path, modules: &[Module]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(modules).map_err(|_| "Couldn't save the modules.".to_string())?;
-    crate::storage::atomic_write(&store_path(dir), json.as_bytes()).map_err(|_| "Couldn't save the modules.".to_string())
+    // a source's password can be in there, so nobody else on this computer gets to read it
+    crate::storage::private_write(&store_path(dir), json.as_bytes()).map_err(|_| "Couldn't save the modules.".to_string())
 }
 
-pub fn replace(dir: &Path, modules: &mut Vec<Module>, replacement: Module) -> Result<(), String> {
+// puts a module on its shelf, where the copy it replaces was or else in front of youtube music, which has what the others don't
+pub fn replace(dir: &Path, modules: &mut Vec<Module>, mut replacement: Module) -> Result<(), String> {
     let mut next = modules.clone();
-    next.retain(|module| module.id != replacement.id);
+    let before = next.iter().position(|module| module.id == replacement.id);
+    if let Some(at) = before {
+        let mut previous = next.remove(at);
+        previous.values.retain(|key, _| replacement.settings.iter().any(|setting| setting.key == *key));
+        replacement.values.append(&mut previous.values);
+    }
     if replacement.enabled && replacement.theme.is_some() {
         for module in next.iter_mut().filter(|module| module.theme.is_some()) {
             module.enabled = false;
         }
     }
-    next.push(replacement);
-    let replacement = next.last().expect("the replacement was just added");
+    let youtube = next.iter().position(|module| module.id == built_in::YOUTUBE_MUSIC).filter(|_| replacement.shelf() == Shelf::Sources);
+    let at = before.or(youtube).unwrap_or(next.len());
+    next.insert(at, replacement);
+    settle(&mut next);
+    let replacement = &next[at];
     if let Err(error) = save(dir, &next) {
         if !modules.iter().any(|module| module.dir == replacement.dir) {
             remove_files(replacement);
@@ -239,11 +346,18 @@ pub fn remove_files(module: &Module) {
     }
 }
 
-// a pasted link (manifest URL, service base, .zip URL) or a local .zip/.json file path, read into a module ready to add
-pub async fn fetch(http: &reqwest::Client, data_dir: &Path, link: &str) -> Result<Module, String> {
+// a pasted link (manifest URL, service base, .zip or .mochypck URL) or a local file path, read into modules ready to add
+pub async fn fetch(http: &reqwest::Client, data_dir: &Path, link: &str) -> Result<Vec<Module>, String> {
+    let mut found = fetch_from(http, data_dir, link).await?;
+    let from = Some(link.trim().to_string()).filter(|link| is_http(link));
+    found.iter_mut().for_each(|module| module.source = from.clone());
+    Ok(found)
+}
+
+async fn fetch_from(http: &reqwest::Client, data_dir: &Path, link: &str) -> Result<Vec<Module>, String> {
     let trimmed = link.trim();
     if trimmed.is_empty() {
-        return Err("Paste a module link or pick a .zip archive.".into());
+        return Err("Paste a module link or pick a file.".into());
     }
     let as_path = Path::new(trimmed);
     if !is_http(trimmed) && as_path.is_file() {
@@ -251,17 +365,12 @@ pub async fn fetch(http: &reqwest::Client, data_dir: &Path, link: &str) -> Resul
     }
     let link = trimmed.trim_end_matches('/');
     if !is_http(link) {
-        return Err("That isn't a link. Paste an https:// URL or import a .zip file.".into());
+        return Err("That isn't a link. Paste one that starts with https:// or pick a file.".into());
     }
-    let looks_zip = link.split('?').next().unwrap_or(link).to_ascii_lowercase().ends_with(".zip")
-        || link.split('?').next().unwrap_or(link).to_ascii_lowercase().ends_with(".mochy");
-    if looks_zip {
-        let response = http.get(link).timeout(Duration::from_secs(30)).send().await.map_err(|_| "Couldn't download that module archive.".to_string())?;
-        if !response.status().is_success() {
-            return Err("That link didn't return a module archive.".into());
-        }
-        let bytes = response.bytes().await.map_err(|_| "Couldn't read that module archive.".to_string())?;
-        return install_zip(data_dir, &bytes, Some(link));
+    let path = link.split('?').next().unwrap_or(link).to_ascii_lowercase();
+    if [".zip", ".mochy", ".mochypck"].iter().any(|ending| path.ends_with(ending)) {
+        let bytes = download(http, link).await?;
+        return install_bytes(data_dir, &bytes, Some(link));
     }
     let (manifest_url, base) = match link.strip_suffix("/manifest.json") {
         Some(base) => (link.to_string(), base.to_string()),
@@ -272,24 +381,69 @@ pub async fn fetch(http: &reqwest::Client, data_dir: &Path, link: &str) -> Resul
         return Err("That link doesn't have a module behind it.".into());
     }
     let bytes = response.bytes().await.map_err(|_| "Couldn't read that module.".to_string())?;
-    if bytes.starts_with(b"PK\x03\x04") {
-        return install_zip(data_dir, &bytes, Some(link));
+    if is_archive(&bytes) {
+        return install_bytes(data_dir, &bytes, Some(link));
     }
     let m: Value = serde_json::from_slice(&bytes).map_err(|_| "That link doesn't have a module manifest.".to_string())?;
-    parse_manifest(&m, &base, None, None)
+    parse_manifest(&m, &base, None, None).map(|module| vec![module])
 }
 
-// installs a module from a local .zip/.mochy archive or standalone manifest.json
-pub fn install_file(data_dir: &Path, path: &Path) -> Result<Module, String> {
+async fn download(http: &reqwest::Client, link: &str) -> Result<Vec<u8>, String> {
+    let gone = "Couldn't download that module. Check the link and your connection.";
+    let mut response = http.get(link).timeout(Duration::from_secs(60)).send().await.map_err(|_| gone)?.error_for_status().map_err(|_| gone)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| gone)? {
+        if bytes.len() + chunk.len() > MAX_DOWNLOAD {
+            return Err("That module is too big to add.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn is_archive(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04") || pack::is_pack(bytes)
+}
+
+// a zip is one module, and a pack can bring several
+fn install_bytes(data_dir: &Path, bytes: &[u8], source_label: Option<&str>) -> Result<Vec<Module>, String> {
+    if pack::is_pack(bytes) {
+        return install_pack(data_dir, bytes);
+    }
+    install_zip(data_dir, bytes, source_label).map(|module| vec![module])
+}
+
+// every module in a pack that a computer can run, the android code in it stays where it is
+fn install_pack(data_dir: &Path, bytes: &[u8]) -> Result<Vec<Module>, String> {
+    let checked = pack::verify(bytes)?;
+    let zips = checked.index.modules.iter().filter_map(|module| checked.files.get(module.zip_path.as_deref()?));
+    let mut added = Vec::new();
+    for zip in zips {
+        match install_zip(data_dir, zip, Some(&checked.index.name)) {
+            Ok(module) => added.push(module),
+            Err(error) => {
+                added.iter().for_each(remove_files);
+                return Err(error);
+            }
+        }
+    }
+    if added.is_empty() {
+        return Err(format!("{} only has parts made for phones, so it can't run on a computer.", checked.index.name));
+    }
+    Ok(added)
+}
+
+// installs from a local .zip, .mochy or .mochypck file, or a standalone manifest.json
+pub fn install_file(data_dir: &Path, path: &Path) -> Result<Vec<Module>, String> {
     let bytes = std::fs::read(path).map_err(|_| "Couldn't read that file.".to_string())?;
     let label = path.file_name().and_then(|n| n.to_str());
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if bytes.starts_with(b"PK\x03\x04") || ext == "zip" || ext == "mochy" {
-        return install_zip(data_dir, &bytes, label);
+    if is_archive(&bytes) || ext == "zip" || ext == "mochy" {
+        return install_bytes(data_dir, &bytes, label);
     }
     let m: Value = serde_json::from_slice(&bytes).map_err(|_| "That file isn't a valid module archive or manifest.json.".to_string())?;
     let base = manifest_base(&m).unwrap_or_default();
-    parse_manifest(&m, &base, None, label)
+    parse_manifest(&m, &base, None, label).map(|module| vec![module])
 }
 
 // Each candidate gets its own directory until the registry commits the replacement.
@@ -488,10 +642,15 @@ fn parse_manifest(m: &Value, base: &str, extracted_dir: Option<&Path>, source_la
                 .flatten()
                 .filter_map(|o| o.as_str().map(str::to_string).or_else(|| o.get("value").and_then(|v| v.as_str().map(str::to_string).or_else(|| Some(v.to_string())))))
                 .collect();
+            let range = ["min", "max", "step"].iter().filter_map(|key| s.get(*key).and_then(Value::as_f64)).map(|v| v.to_string());
+            let options = if options.is_empty() { range.collect() } else { options };
             let default = s.get("default").map(|d| d.as_str().map(str::to_string).unwrap_or_else(|| d.to_string())).or_else(|| options.first().cloned()).unwrap_or_default();
             let kind = match s.get("type").and_then(Value::as_str).map(str::to_lowercase).as_deref() {
                 Some("select" | "list" | "choice") => "select",
                 Some("toggle" | "switch" | "bool" | "boolean") => "toggle",
+                Some("color" | "colour") => "color",
+                Some("secret" | "password") => "secret",
+                Some("range" | "slider" | "number") => "range",
                 Some(_) => "text",
                 None if !options.is_empty() => "select",
                 None if default == "true" || default == "false" => "toggle",
@@ -537,6 +696,7 @@ fn parse_manifest(m: &Value, base: &str, extracted_dir: Option<&Path>, source_la
         theme,
         enabled: true,
         added_at: chrono::Utc::now().timestamp_millis(),
+        source: None,
     })
 }
 
@@ -575,58 +735,30 @@ pub async fn lyrics(http: &reqwest::Client, module: &Module, track: &Track) -> O
     Some(found)
 }
 
-// asks a song module for the same recording, a search, the closest match by name and length, then its stream
-pub async fn find_stream(http: &reqwest::Client, module: &Module, track: &Track) -> Option<Found> {
-    let search_url = module.url("search", "search")?;
-    let q = format!("{} {}", track.artist, track.title);
-    let mut query = vec![("q".to_string(), q)];
-    query.extend(module.params());
-    let found: Value = http.get(search_url).query(&query).timeout(ASK_TIMEOUT).send().await.ok()?.json().await.ok()?;
-    let tracks = found.get("tracks").or_else(|| found.get("results")).and_then(Value::as_array)?;
-    let wanted = norm(&track.title);
-    let best = tracks.iter().filter_map(|t| {
-        let title = norm(t.get("title")?.as_str()?);
-        let artist = norm(t.get("artist").and_then(Value::as_str).unwrap_or(""));
-        if !(title.contains(&wanted) || wanted.contains(&title)) {
-            return None;
-        }
-        // a live take or a remix runs a different length, so the length has to agree too
-        let length = t.get("duration").and_then(Value::as_f64);
-        if let (Some(have), Some(want)) = (length, track.duration_secs) {
-            if (have - want as f64).abs() > 4.0 {
-                return None;
-            }
-        }
-        let artist_ok = artist.is_empty() || norm(&track.artist).split(' ').any(|w| w.len() > 1 && artist.contains(w));
-        artist_ok.then_some(t)
-    }).next()?;
-    let direct = best.get("streamURL").or_else(|| best.get("streamUrl")).and_then(Value::as_str).map(str::to_string);
-    let (url, format) = match direct {
-        Some(u) => (u, String::new()),
-        None => {
-            let id = best.get("id").map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))?;
-            let stream_url = module.url("stream", &format!("stream/{id}"))?;
-            let stream: Value = http.get(stream_url).query(&module.params()).timeout(ASK_TIMEOUT).send().await.ok()?.json().await.ok()?;
-            if stream.get("encrypted").and_then(Value::as_bool) == Some(true) {
-                return None;
-            }
-            let format = stream.get("format").or_else(|| stream.get("codec")).and_then(Value::as_str).unwrap_or("").to_lowercase();
-            // segmented streams need a player this app doesn't have yet
-            if ["hls", "m3u8", "dash", "mpd"].iter().any(|f| format.contains(f)) {
-                return None;
-            }
-            (stream.get("url")?.as_str()?.to_string(), format)
-        }
-    };
-    Some(Found { url, module: module.name.clone(), format })
-}
-
-fn norm(s: &str) -> String {
-    s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+// asks a source for the same recording, or says why it can't play it
+pub async fn find_stream(http: &reqwest::Client, module: &Module, track: &Track) -> Result<Found, String> {
+    sources::find(http, module, track).await
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_source_picked_by_hand_is_asked_first() {
+        let mut own = Vec::new();
+        super::built_in::refresh(&mut own);
+        let youtube = own.pop().unwrap();
+        let source = |id: &str| super::Module { id: id.into(), base: "https://example.org".into(), resources: vec!["search".into(), "stream".into()], enabled: true, ..youtube.clone() };
+        let list = [source("web.a"), source("web.b"), youtube.clone(), source("web.c")];
+        let order = |picked: Option<&str>| {
+            let (above, below) = super::around_youtube(&list, picked);
+            [above, below].map(|some| some.iter().map(|module| module.id.trim_start_matches("web.").to_string()).collect::<String>())
+        };
+        assert_eq!(order(None), ["ab", "c"]);
+        assert_eq!(order(Some("web.b")), ["ba", "c"]);
+        assert_eq!(order(Some("web.c")), ["cab", ""]);
+        assert_eq!(order(Some(super::built_in::YOUTUBE_MUSIC)), ["", "abc"]);
+    }
+
     #[test]
     fn public_catalog_keeps_valid_modules_and_accepts_an_empty_catalog() {
         let entries = super::parse_catalog(br#"{"modules":[
