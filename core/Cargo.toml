@@ -27,3 +27,11 @@ lofty = "0.25.5"
 if-addrs = "0.15"
 # already built for rustls, and the link's pairing and signed calls use its ecdh, hmac and sha-256
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
+# opens the phone app's export, which gets past 4 gb once downloads are in it, already in the tree through lindera
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
+# song titles from other services come in every script and width, and this folds them together before comparing
+unicode-normalization = "0.1"
+# the navidrome module signs in with an md5 token, already in the tree through lindera
+md5 = "0.8"
+# jiosaavn hides its stream links behind this old cipher
+des = "0.8"
