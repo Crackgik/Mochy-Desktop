@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod anim;
+pub mod css;
 mod drag;
 mod icons;
 mod input;
@@ -11,6 +12,8 @@ mod layout;
 
 #[allow(unused_imports)]
 pub use anim::{damped_step, Curve, Spring};
+pub use css::{Ink, Num, States, Style};
+pub(crate) use layout::paint_gradient;
 pub use drag::Reorder;
 pub use icons::Icons;
 pub use input::Input;
@@ -111,6 +114,9 @@ const SWIPE_PAUSE: f32 = 0.25;
 const AXIS_SLOP: f32 = 4.0;
 
 pub struct Ui {
+    // the look that's on, asked by every part that can be styled
+    pub css: css::Css,
+    app: Option<Style>,
     pub input: Input,
     pub icons: Icons,
     hits: Vec<Hit>,
@@ -158,6 +164,8 @@ impl Default for Ui {
 impl Ui {
     pub fn new() -> Self {
         Self {
+            css: css::Css::default(),
+            app: None,
             input: Input::default(),
             icons: Icons::new(),
             hits: Vec::new(),
@@ -573,6 +581,11 @@ impl Ui {
     pub fn pointer_in(&self, id: Id) -> bool {
         let Some((x, y)) = self.input.pointer else { return false };
         self.hits.iter().rev().find(|h| h.id == id).is_some_and(|h| h.rect.contains(x, y))
+    }
+
+    // hovered the way css means it, so a row stays lit while the pointer is on a button inside it
+    pub fn under_pointer(&self, id: Id) -> bool {
+        self.hovered(id) || (self.pointer_in(id) && self.hot.and_then(|hot| self.rect(hot)).zip(self.rect(id)).is_some_and(|(inner, outer)| outer.holds(inner)))
     }
 
     // how far a scroll view has scrolled so far
