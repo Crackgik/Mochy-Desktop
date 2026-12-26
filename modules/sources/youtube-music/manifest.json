@@ -1,0 +1,9 @@
+{
+  "id": "youtube-music",
+  "name": "YouTube Music",
+  "version": "1.0",
+  "author": "Mochy",
+  "description": "Search, home, playlists and every song the other sources don't have.",
+  "icon": "icon.svg",
+  "resources": ["catalog", "search", "stream", "lyrics"]
+}

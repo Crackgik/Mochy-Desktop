@@ -1,0 +1,15 @@
+{
+  "id": "navidrome",
+  "name": "Navidrome",
+  "version": "1.0",
+  "author": "Mochy",
+  "description": "Plays from your own Navidrome or Subsonic server first, in full quality.",
+  "icon": "icon.svg",
+  "resources": ["stream"],
+  "settings": [
+    { "key": "server", "label": "Server address", "type": "text", "default": "" },
+    { "key": "user", "label": "Name", "type": "text", "default": "" },
+    { "key": "password", "label": "Password", "type": "secret", "default": "" },
+    { "key": "quality", "label": "Quality", "type": "select", "default": "original", "options": ["original", "320", "192"] }
+  ]
+}

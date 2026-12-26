@@ -1,0 +1,11 @@
+{
+  "id": "jiosaavn",
+  "name": "JioSaavn",
+  "version": "1.0",
+  "author": "Mochy",
+  "description": "Plays songs from JioSaavn in AAC up to 320 kbps, no account needed. Strongest on Indian music.",
+  "resources": ["stream"],
+  "settings": [
+    { "key": "quality", "label": "Quality", "type": "select", "default": "320", "options": ["320", "160", "96"] }
+  ]
+}
