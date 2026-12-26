@@ -13,6 +13,11 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    // whether the other one sits fully inside, give or take half a point
+    pub fn holds(&self, inner: Rect) -> bool {
+        inner.x >= self.x - 0.5 && inner.y >= self.y - 0.5 && inner.x + inner.w <= self.x + self.w + 0.5 && inner.y + inner.h <= self.y + self.h + 0.5
+    }
+
     pub fn from_edges(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
         Self { x: x0, y: y0, w: (x1 - x0).max(0.0), h: (y1 - y0).max(0.0) }
     }

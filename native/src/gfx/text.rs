@@ -386,6 +386,11 @@ impl TextSystem {
         slot
     }
 
+    // a glyph's shape instead of its pixels, for letters too big for the atlas, none for spaces and bitmap fonts
+    pub(crate) fn glyph_outline(&mut self, key: CacheKey) -> Option<Box<[cosmic_text::Command]>> {
+        self.swash.get_outline_commands_uncached(&mut self.fonts, key)
+    }
+
     pub fn cached_layouts(&self) -> usize {
         self.layouts.len()
     }

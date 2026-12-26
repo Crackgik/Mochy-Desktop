@@ -1,6 +1,7 @@
 // the element tree a frame is described in, laid out with taffy (real css flexbox) and painted into the scene
 
 use super::icons::Icons;
+use super::css::Gradient;
 use super::{scrollbar_id, Axis, Hit, Id, Scroll};
 use crate::gfx::{Backdrop, Color, Fill, ImageId, Layer, Rect, Scene, TextStyle, TextSystem};
 use std::borrow::Cow;
@@ -21,17 +22,19 @@ type TextPaintFn<'a> = Box<dyn FnOnce(&mut Painter<'_>, Rect, &TextStyle) + 'a>;
 enum Content<'a> {
     None,
     Text(Cow<'a, str>, TextStyle),
-    Icon(&'static str, Color),
+    // the name, the colour and how thick its lines are, zero for the way they were drawn
+    Icon(&'static str, Color, f32),
     Image(ImageId),
     Paint(PaintFn<'a>),
     // text laid out and measured like any other, then drawn by its own code (the lyrics, a glyph at a time)
     TextPaint(Cow<'a, str>, TextStyle, TextPaintFn<'a>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Look {
     fill: Option<Fill>,
     vertical: Option<(Color, Color)>,
+    gradient: Option<Gradient>,
     radius: f32,
     stroke: Option<(f32, Color)>,
     glass: Option<(f32, f32)>,
@@ -45,7 +48,7 @@ struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { fill: None, vertical: None, radius: 0.0, stroke: None, glass: None, shadow: None, opacity: 1.0, scale: 1.0, pivot: (0.5, 0.5), offset: (0.0, 0.0), clip: false }
+        Self { fill: None, vertical: None, gradient: None, radius: 0.0, stroke: None, glass: None, shadow: None, opacity: 1.0, scale: 1.0, pivot: (0.5, 0.5), offset: (0.0, 0.0), clip: false }
     }
 }
 
@@ -115,7 +118,11 @@ pub fn text<'a>(s: impl IntoText<'a>, style: TextStyle) -> El<'a> {
 }
 
 pub fn icon<'a>(name: &'static str, size: f32, color: Color) -> El<'a> {
-    El { content: Content::Icon(name, color), ..div() }.size(size, size).no_shrink()
+    weighted_icon(name, size, color, 0.0)
+}
+
+pub(super) fn weighted_icon<'a>(name: &'static str, size: f32, color: Color, weight: f32) -> El<'a> {
+    El { content: Content::Icon(name, color, weight), ..div() }.size(size, size).no_shrink()
 }
 
 pub fn image<'a>(id: ImageId) -> El<'a> {
@@ -301,6 +308,11 @@ impl<'a> El<'a> {
     // a top-to-bottom gradient across this box, wherever it ends up
     pub fn bg_vertical(mut self, top: Color, bottom: Color) -> Self {
         self.look.vertical = Some((top, bottom));
+        self
+    }
+
+    pub fn gradient(mut self, gradient: Gradient) -> Self {
+        self.look.gradient = Some(gradient);
         self
     }
 
@@ -539,7 +551,7 @@ impl Engine {
                     style.max_width = Some(rect.w + 0.01);
                     p.scene.text(p.text, &s, rect.x, rect.y, &style);
                 }
-                Content::Icon(name, color) => p.icons.draw(p.scene, p.text, name, rect, color),
+                Content::Icon(name, color, weight) => p.icons.draw_weighted(p.scene, p.text, name, rect, color, weight),
                 Content::Image(id) => p.scene.image(id, rect, look.radius, 1.0),
                 Content::Paint(f) => f(p, rect),
                 Content::TextPaint(_, mut style, f) => {
@@ -684,9 +696,51 @@ fn paint_look(scene: &mut Scene, look: &Look, rect: Rect) {
     if let Some((start, end)) = look.vertical {
         scene.fill(rect, look.radius, Fill::Linear { from: (rect.x, rect.y), to: (rect.x, rect.bottom()), start, end });
     }
+    if let Some(gradient) = &look.gradient {
+        paint_gradient(scene, rect, look.radius, gradient);
+    }
     if let Some((width, color)) = look.stroke {
         scene.stroke(rect, look.radius, width, color);
     }
+}
+
+// the engine blends two colours at a time, so a gradient with more of them goes on in strips that meet on whole pixels
+pub(crate) fn paint_gradient(scene: &mut Scene, rect: Rect, radius: f32, gradient: &Gradient) {
+    let stops = &gradient.stops;
+    if gradient.round {
+        let (inner, outer) = (stops[0].0, stops[stops.len() - 1].0);
+        let fill = Fill::Radial { center: (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5), radius: (rect.w * 0.5, rect.h * 0.5), inner, outer, eased: true };
+        return scene.fill(rect, radius, fill);
+    }
+    let (sin, cos) = gradient.angle.to_radians().sin_cos();
+    let (dx, dy) = (sin, -cos);
+    // css runs a gradient until its line reaches the far corners
+    let reach = (rect.w * dx.abs() + rect.h * dy.abs()) * 0.5;
+    let (cx, cy) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    let point = |at: f32| (cx + dx * reach * (at * 2.0 - 1.0), cy + dy * reach * (at * 2.0 - 1.0));
+    let upright = dx.abs() < 0.001 || dy.abs() < 0.001;
+    if stops.len() == 2 || !upright {
+        let (first, last) = (stops[0], stops[stops.len() - 1]);
+        return scene.fill(rect, radius, Fill::Linear { from: point(first.1), to: point(last.1), start: first.0, end: last.0 });
+    }
+    let snap = 1.0 / scene.scale().max(0.1);
+    let whole = |v: f32| (v / snap).round() * snap;
+    scene.push_clip(rect, radius);
+    for (at, pair) in stops.windows(2).enumerate() {
+        let (from, to) = (point(pair[0].1), point(pair[1].1));
+        // the first and last strips run on to the box's own edges
+        let start = if at == 0 { point(0.0) } else { from };
+        let end = if at + 2 == stops.len() { point(1.0) } else { to };
+        let strip = if dy.abs() < 0.001 {
+            Rect::from_edges(whole(start.0.min(end.0)), rect.y, whole(start.0.max(end.0)), rect.bottom())
+        } else {
+            Rect::from_edges(rect.x, whole(start.1.min(end.1)), rect.right(), whole(start.1.max(end.1)))
+        };
+        if !strip.is_empty() {
+            scene.fill(strip, 0.0, Fill::Linear { from, to, start: pair[0].0, end: pair[1].0 });
+        }
+    }
+    scene.pop_clip();
 }
 
 #[cfg(test)]

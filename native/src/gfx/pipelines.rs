@@ -2,7 +2,7 @@
 
 use super::{Gpu, LAYER_FORMAT};
 
-const QUAD_STRIDE: u64 = 128;
+const QUAD_STRIDE: u64 = 144;
 
 pub(crate) struct Pipelines {
     pub params_layout: wgpu::BindGroupLayout,
@@ -76,7 +76,7 @@ impl Pipelines {
 
         let quad_attrs = wgpu::vertex_attr_array![
             0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4
         ];
         let quad_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: QUAD_STRIDE,

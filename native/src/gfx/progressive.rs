@@ -5,7 +5,7 @@ use super::blur::{glass_downscale, BlurQuality};
 // band edges land on whole pixels at every resolution (up to k=8), so neighbouring bands line up where they meet
 const BAND_GRID: f32 = 8.0;
 
-// the pre-blur against the taps' spacing, for blurs too wide for progressive.wgsl to keep its taps 2 px apart
+// the pre-blur against the taps' spacing, for blurs too wide for progressive.wgsl to read every pixel of
 const PRE_BLUR_OF_SIGMA: f32 = 0.15;
 
 // up to this sigma (band pixels) the shader's taps stay close together, so no pre-blur softens the band's sharp end

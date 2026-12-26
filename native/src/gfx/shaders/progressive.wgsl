@@ -1,8 +1,7 @@
 // the phone's variable blur, one separable pass whose radius grows along the box (max * t^2), and taps past the picture get no weight
 
-// taps a side, up to 3.0 px apart with bilinear reads filling the gaps, and past 48 px of sigma the band leans on a pre-blur
-const MAX_TAPS: i32 = 48;
-const TAP_SPACING: f32 = 3.0;
+// pairs of pixels read on each side, enough for 32 px of sigma, and past that the band leans on a pre-blur
+const MAX_PAIRS: i32 = 48;
 
 struct Params {
     dst: vec4<f32>,
@@ -55,32 +54,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let r = params.blur.x * t * t;
     let sigma = 0.57735 * r + 0.5;
     let pre = params.misc.x;
-    let rest = sigma * sigma - pre * pre;
-    if (r < 0.5 || rest < 0.25) {
+    // the half pixel every blur starts with is taken off again, so the sharp end eases in instead of jumping to a soft one
+    let rest = sigma * sigma - 0.25 - pre * pre;
+    if (rest < 0.01) {
         return fetch(p);
     }
-    // incremental gaussian recurrence computes exact weights with two multiplies per tap instead of exp() in the loop
-    let sigma_rest = sqrt(rest);
-    let n = clamp(i32(ceil(3.0 * sigma_rest / TAP_SPACING)), 1, MAX_TAPS);
-    let step_px = 3.0 * sigma_rest / f32(n);
-    let step_sq_falloff = (step_px * step_px) / (2.0 * sigma_rest * sigma_rest);
-    let decay = exp(-2.0 * step_sq_falloff);
-    var step_mul = exp(-step_sq_falloff);
+    let n = clamp(i32(ceil(1.5 * sqrt(rest))), 1, MAX_PAIRS);
+    // the weights of a gaussian one pixel after the other, two multiplies each instead of an exp in the loop
+    let falloff = 0.5 / rest;
+    let decay = exp(-2.0 * falloff);
+    var step_mul = exp(-falloff);
     var g_w = 1.0;
-    let delta = params.tex.zw * step_px;
-    var q1 = p;
-    var q2 = p;
     var sum = fetch(p);
     var total = 1.0;
-    for (var i = 1; i <= n; i++) {
-        g_w *= step_mul;
+    for (var i = 0; i < n; i++) {
+        let near = g_w * step_mul;
         step_mul *= decay;
-        q1 += delta;
-        q2 -= delta;
+        let far = near * step_mul;
+        step_mul *= decay;
+        g_w = far;
+        // one bilinear read between two pixels takes both in at their own weights, so none is skipped
+        let pair = near + far;
+        let reach = params.tex.zw * (f32(2 * i + 1) + far / max(pair, 1e-12));
+        let q1 = p + reach;
+        let q2 = p - reach;
         let in1 = step(0.0, q1.x) * step(q1.x, size.x) * step(0.0, q1.y) * step(q1.y, size.y);
         let in2 = step(0.0, q2.x) * step(q2.x, size.x) * step(0.0, q2.y) * step(q2.y, size.y);
-        let w1 = g_w * in1;
-        let w2 = g_w * in2;
+        let w1 = pair * in1;
+        let w2 = pair * in2;
         sum += fetch(q1) * w1 + fetch(q2) * w2;
         total += w1 + w2;
     }

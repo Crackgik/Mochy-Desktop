@@ -330,6 +330,9 @@ mod tests {
             ("ambient", include_str!("../shaders/ambient.agsl")),
             ("lyrics_bloom", include_str!("../shaders/lyrics_bloom.agsl")),
             ("ripple", include_str!("../shaders/ripple.agsl")),
+            ("setup_girl", include_str!("../shaders/setup_girl.agsl")),
+            ("setup_logo", include_str!("../shaders/setup_logo.agsl")),
+            ("setup_stage", include_str!("../shaders/setup_stage.agsl")),
             ("warp", include_str!("../shaders/warp.agsl")),
         ];
         for (name, src) in agsl_sources {

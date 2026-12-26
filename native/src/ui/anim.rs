@@ -14,6 +14,8 @@ pub enum Curve {
     FastOutSlowIn,
     // the phone's lyric recenter (LyricsSmoothRecenterEasing), eases off its line then settles long and soft
     Recenter,
+    // whatever curve a look asks for
+    Bezier(f32, f32, f32, f32),
 }
 
 impl Curve {
@@ -25,6 +27,7 @@ impl Curve {
             Curve::Linear => t,
             Curve::FastOutSlowIn => cubic_bezier(0.4, 0.0, 0.2, 1.0, t),
             Curve::Recenter => cubic_bezier(0.42, 0.0, 0.16, 1.0, t),
+            Curve::Bezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, t),
         }
     }
 }

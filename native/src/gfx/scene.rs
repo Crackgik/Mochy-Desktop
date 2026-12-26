@@ -31,6 +31,16 @@ pub(crate) struct Quad {
     pub clip: [f32; 4],
     // kind, border width, clip radius, feather
     pub params: [f32; 4],
+    // the whole rounded shape it's clipped to, which stays round where it was round even when clip only leaves part of it
+    pub round: [f32; 4],
+}
+
+// what can show, and the rounded shape its corners follow
+#[derive(Clone, Copy)]
+struct Clip {
+    rect: [f32; 4],
+    round: [f32; 4],
+    radius: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -369,7 +379,7 @@ pub struct Scene {
     pub(crate) fills: Vec<ShaderFill>,
     width: f32,
     height: f32,
-    clips: Vec<([f32; 4], f32)>,
+    clips: Vec<Clip>,
     transforms: Vec<Xf>,
     opacities: Vec<f32>,
     open_layers: usize,
@@ -449,6 +459,13 @@ impl Scene {
         self.scale
     }
 
+    // what's drawn next is measured in units this much bigger, sharp at its new size, until it's zoomed back
+    pub fn zoom(&mut self, by: f32) {
+        self.scale *= by;
+        self.width /= by;
+        self.height /= by;
+    }
+
     pub fn fill(&mut self, rect: Rect, radius: f32, fill: impl Into<Fill>) {
         self.fill_corners(rect, [radius; 4], fill);
     }
@@ -484,7 +501,7 @@ impl Scene {
 
     fn picture(&mut self, image: ImageId, rect: Rect, uv: [f32; 4], radius: f32, opacity: f32, rotation: f32) {
         let s = self.scale;
-        let (clip, clip_radius) = self.clip();
+        let clip = self.clip();
         let quad = Quad {
             rect: rect.scaled(s).xywh(),
             radii: [radius * s; 4],
@@ -492,8 +509,9 @@ impl Scene {
             color2: [0.0; 4],
             grad: [rotation, 0.0, 0.0, 0.0],
             uv,
-            clip,
-            params: [KIND_IMAGE, 0.0, clip_radius, 0.0],
+            clip: clip.rect,
+            params: [KIND_IMAGE, 0.0, clip.radius, 0.0],
+            round: clip.round,
         };
         self.push_quad(quad, QuadTex::Image(image));
     }
@@ -506,7 +524,7 @@ impl Scene {
     // the same over a sub-region of the image, flipped when u0 > u1 or v0 > v1, like the player's mirrored cover
     pub fn image_uv_ramped(&mut self, image: ImageId, rect: Rect, uv: [f32; 4], opacity: f32, ramps: [Option<((f32, f32), (f32, f32))>; 2]) {
         let s = self.scale;
-        let (clip, clip_radius) = self.clip();
+        let clip = self.clip();
         let points = |r: Option<((f32, f32), (f32, f32))>| r.map_or([0.0; 4], |(a, b)| [a.0 * s, a.1 * s, b.0 * s, b.1 * s]);
         let quad = Quad {
             rect: rect.scaled(s).xywh(),
@@ -515,8 +533,9 @@ impl Scene {
             color2: points(ramps[1]),
             grad: points(ramps[0]),
             uv,
-            clip,
-            params: [KIND_IMAGE_RAMP, 0.0, clip_radius, 0.0],
+            clip: clip.rect,
+            params: [KIND_IMAGE_RAMP, 0.0, clip.radius, 0.0],
+            round: clip.round,
         };
         self.push_quad(quad, QuadTex::Image(image));
     }
@@ -528,7 +547,7 @@ impl Scene {
         let ox = (x * scale).round() as i32;
         let oy = (y * scale).round() as i32;
         let color = style.color.premul();
-        let (clip, clip_radius) = self.clip();
+        let clip = self.clip();
         let (mask_size, color_size) = (text.mask_size() as f32, text.color_size() as f32);
         for g in &laid.glyphs {
             let Some(slot) = text.glyph(g.key) else { continue };
@@ -545,8 +564,9 @@ impl Scene {
                 color2: [0.0; 4],
                 grad: [0.0; 4],
                 uv: [u, v, u + w / atlas, v + h / atlas],
-                clip,
-                params: [if slot.color { KIND_COLOR_GLYPH } else { KIND_GLYPH }, 0.0, clip_radius, 0.0],
+                clip: clip.rect,
+                params: [if slot.color { KIND_COLOR_GLYPH } else { KIND_GLYPH }, 0.0, clip.radius, 0.0],
+                round: clip.round,
             };
             self.push_quad(quad, if slot.color { QuadTex::GlyphColor } else { QuadTex::GlyphMask });
         }
@@ -558,7 +578,7 @@ impl Scene {
         let scale = self.scale;
         let laid = text.layout(s, style, scale);
         let (ox, oy) = ((x * scale).round(), (y * scale).round());
-        let (clip, clip_radius) = self.clip();
+        let clip = self.clip();
         let mask_size = text.mask_size() as f32;
         for g in &laid.glyphs {
             let at = GlyphAt { start: g.start, line: g.line, left: g.left, advance: g.advance };
@@ -583,8 +603,9 @@ impl Scene {
                 color2,
                 grad,
                 uv: [u, v, u + w / mask_size, v + h / mask_size],
-                clip,
-                params: [kind, 0.0, clip_radius, 0.0],
+                clip: clip.rect,
+                params: [kind, 0.0, clip.radius, 0.0],
+                round: clip.round,
             };
             self.push_quad(quad, QuadTex::GlyphMask);
         }
@@ -592,11 +613,11 @@ impl Scene {
     }
 
     pub fn push_clip(&mut self, rect: Rect, radius: f32) {
-        let (outer, _) = self.clip();
+        let outer = self.clip().rect;
         let xf = self.xf();
         let r = xf.rect(rect.scaled(self.scale).xywh());
-        let inner = [r[0].max(outer[0]), r[1].max(outer[1]), (r[0] + r[2]).min(outer[2]), (r[1] + r[3]).min(outer[3])];
-        self.clips.push((inner, radius * self.scale * xf.s));
+        let rect = [r[0].max(outer[0]), r[1].max(outer[1]), (r[0] + r[2]).min(outer[2]), (r[1] + r[3]).min(outer[3])];
+        self.clips.push(Clip { rect, round: [r[0], r[1], r[0] + r[2], r[1] + r[3]], radius: radius * self.scale * xf.s });
     }
 
     // scales what's drawn next about pivot and moves it by offset (scene units), the way a css transform moves a finished box
@@ -623,7 +644,7 @@ impl Scene {
 
     // a mask already in the glyph atlas (an icon), its top-left at x, y in physical pixels, tinted with color
     pub(crate) fn mask(&mut self, text: &TextSystem, slot: GlyphSlot, x: f32, y: f32, color: Color) {
-        let (clip, clip_radius) = self.clip();
+        let clip = self.clip();
         let atlas = text.mask_size() as f32;
         let (w, h) = (slot.w as f32 + 1.0, slot.h as f32 + 1.0);
         let (u, v) = ((slot.x as f32 - 0.5) / atlas, (slot.y as f32 - 0.5) / atlas);
@@ -634,8 +655,9 @@ impl Scene {
             color2: [0.0; 4],
             grad: [0.0; 4],
             uv: [u, v, u + w / atlas, v + h / atlas],
-            clip,
-            params: [KIND_GLYPH, 0.0, clip_radius, 0.0],
+            clip: clip.rect,
+            params: [KIND_GLYPH, 0.0, clip.radius, 0.0],
+            round: clip.round,
         };
         self.push_quad(quad, QuadTex::GlyphMask);
     }
@@ -647,7 +669,7 @@ impl Scene {
     pub fn push_layer(&mut self, mut layer: Layer) {
         layer.bounds = self.place(layer.bounds);
         layer.radii = layer.radii.map(|r| r * self.xf().s);
-        layer.clip = self.clip().0;
+        layer.clip = self.clip().rect;
         self.layers.push(layer);
         self.cmds.push(Cmd::PushLayer(self.layers.len() - 1));
         self.open_layers += 1;
@@ -665,7 +687,7 @@ impl Scene {
         backdrop.rect = self.place(backdrop.rect);
         backdrop.radii = backdrop.radii.map(|r| r * self.xf().s);
         backdrop.opacity *= self.opacity();
-        backdrop.clip = self.clip().0;
+        backdrop.clip = self.clip().rect;
         self.backdrops.push(backdrop);
         self.cmds.push(Cmd::Backdrop(self.backdrops.len() - 1));
     }
@@ -678,8 +700,8 @@ impl Scene {
     // the same at a fraction of the resolution and scaled up, smooth backdrops look identical for a quarter of the work at half
     pub fn shader_scaled(&mut self, rect: Rect, effect: ShaderEffect, resolution: f32) {
         let rect = self.place(rect);
-        let (clip, clip_radius) = self.clip();
-        self.fills.push(ShaderFill { rect, effect, resolution: resolution.clamp(0.05, 1.0), clip, clip_radius, opacity: self.opacity() });
+        let clip = self.clip();
+        self.fills.push(ShaderFill { rect, effect, resolution: resolution.clamp(0.05, 1.0), clip: clip.rect, clip_radius: clip.radius, opacity: self.opacity() });
         self.cmds.push(Cmd::ShaderFill(self.fills.len() - 1));
     }
 
@@ -690,8 +712,8 @@ impl Scene {
         }
     }
 
-    fn clip(&self) -> ([f32; 4], f32) {
-        self.clips.last().copied().unwrap_or((NO_CLIP, 0.0))
+    fn clip(&self) -> Clip {
+        self.clips.last().copied().unwrap_or(Clip { rect: NO_CLIP, round: NO_CLIP, radius: 0.0 })
     }
 
     fn xf(&self) -> Xf {
@@ -710,7 +732,7 @@ impl Scene {
 
     fn shape_quad(&self, rect: Rect, radii: [f32; 4], fill: Fill, border: f32, feather: f32) -> Quad {
         let s = self.scale;
-        let (clip, clip_radius) = self.clip();
+        let clip = self.clip();
         let (kind, color, color2, grad) = match fill {
             Fill::Solid(c) => (KIND_SOLID, c.premul(), [0.0; 4], [0.0; 4]),
             Fill::Linear { from, to, start, end } => {
@@ -730,8 +752,9 @@ impl Scene {
             color2,
             grad,
             uv: [0.0; 4],
-            clip,
-            params: [kind, border * s, clip_radius, feather * s],
+            clip: clip.rect,
+            params: [kind, border * s, clip.radius, feather * s],
+            round: clip.round,
         }
     }
 

@@ -18,6 +18,7 @@ struct Quad {
     @location(5) uv: vec4<f32>,
     @location(6) clip: vec4<f32>,
     @location(7) params: vec4<f32>,
+    @location(8) round: vec4<f32>,
 };
 
 struct VOut {
@@ -29,7 +30,7 @@ struct VOut {
     @location(4) @interpolate(flat) color2: vec4<f32>,
     @location(5) @interpolate(flat) grad: vec4<f32>,
     @location(6) @interpolate(flat) uv: vec4<f32>,
-    @location(7) @interpolate(flat) clip: vec4<f32>,
+    @location(7) @interpolate(flat) round: vec4<f32>,
     @location(8) @interpolate(flat) params: vec4<f32>,
 };
 
@@ -73,7 +74,7 @@ fn vs(@builtin(vertex_index) vi: u32, q: Quad) -> VOut {
     out.color2 = q.color2;
     out.grad = q.grad;
     out.uv = q.uv;
-    out.clip = q.clip;
+    out.round = q.round;
     out.params = q.params;
     return out;
 }
@@ -168,8 +169,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
     // rectangular clips are already clamped in the vertex shader, so only rounded clips need an sdf
     if (in.params.z > 0.0) {
-        let clip_center = (in.clip.xy + in.clip.zw) * 0.5;
-        let clip_half = (in.clip.zw - in.clip.xy) * 0.5;
+        let clip_center = (in.round.xy + in.round.zw) * 0.5;
+        let clip_half = (in.round.zw - in.round.xy) * 0.5;
         let dc = sd_round_box(in.p - clip_center, clip_half, vec4(in.params.z));
         coverage *= clamp(0.5 - dc, 0.0, 1.0);
     }
