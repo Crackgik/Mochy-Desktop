@@ -1,8 +1,8 @@
 // the small pieces every screen shares, like button feel, icon buttons, toggle switches, sliders and text fields
 
 use crate::gfx::Color;
-use crate::theme::{bold, font, BORDER_SUBTLE, HOVER, PILL_ACTIVE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
-use crate::ui::{div, icon, id_at, row, sub, text, Curve, El, Id, Ui};
+use crate::theme::{font, HOVER, TEXT};
+use crate::ui::{col, div, icon, id_at, row, sub, text, text_raw, Curve, El, Id, Num, States, Style, Ui};
 
 // buttons grow a little under the pointer and shrink a little while held
 pub fn bounce(ui: &mut Ui, me: Id, hover: f32, press: f32) -> f32 {
@@ -35,6 +35,22 @@ pub fn icon_button<'a>(ui: &mut Ui, me: Id, name: &'static str, glyph: (f32, f32
         .bg(Color::WHITE.with_alpha(0.11 * h))
         .scale(press)
         .child(icon(name, glyph.0, Color::WHITE.with_alpha(rest + (1.0 - rest) * h)).size(glyph.0, glyph.1))
+}
+
+// a button the look draws, the class says which kind, with a glyph, words or both
+pub fn look_button<'a>(ui: &mut Ui, me: Id, class: &'static str, glyph: Option<&'static str>, words: impl Into<std::borrow::Cow<'static, str>>) -> El<'a> {
+    let style = ui.part_as("button", class, Some(me), States::NONE);
+    styled_button(&style, me, glyph, words)
+}
+
+// the same with a style that was looked up inside another part
+pub fn styled_button<'a>(style: &Style, me: Id, glyph: Option<&'static str>, words: impl Into<std::borrow::Cow<'static, str>>) -> El<'a> {
+    let words = words.into();
+    let mut button = row().id(me).center().no_shrink().styled(style);
+    if let Some(glyph) = glyph {
+        button = button.child(style.icon(glyph, 14.0));
+    }
+    if words.is_empty() { button } else { button.child(text_raw(crate::i18n::tr(words), style.text().lines(1))) }
 }
 
 // an ios style pill switch, 44 by 26, with a thumb that slides between white and dark
@@ -119,6 +135,8 @@ pub struct TextFieldOpts<'a> {
     pub tracking: f32,
     pub icon: Option<&'static str>,
     pub clearable: bool,
+    // shows dots instead of the letters, for passwords
+    pub hidden: bool,
     pub bg: Option<Color>,
 }
 
@@ -137,6 +155,7 @@ impl<'a> Default for TextFieldOpts<'a> {
             tracking: -0.02,
             icon: None,
             clearable: false,
+            hidden: false,
             bg: None,
         }
     }
@@ -171,14 +190,11 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         let label = if caret_on { format!("|{placeholder}") } else { placeholder.into_owned() };
         text(label, font(opts.font_size, Color::WHITE.with_alpha(0.42 + 0.08 * focus_t)).tracking(0.0).lines(1))
     } else {
-        let shown = if caret_on && !selected {
-            format!("{value}|")
-        } else {
-            value.clone()
-        };
+        let letters = if opts.hidden { "•".repeat(value.chars().count()) } else { value.clone() };
+        let shown = if caret_on && !selected { format!("{letters}|") } else { letters };
         let content = text(
             shown,
-            font(opts.font_size, TEXT).tracking(opts.tracking).lines(1),
+            font(opts.font_size, *TEXT).tracking(opts.tracking).lines(1),
         );
         if selected {
             content.bg(Color::WHITE.with_alpha(0.24)).radius(2.0)
@@ -208,38 +224,40 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
     (field, edited || cleared, submitted)
 }
 
-// grouped single-row capsule filter bar shared across search, library and local pages
-pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static str], active: usize) -> El<'a> {
-    let mut strip = row()
-        .self_start()
-        .wrap()
-        .p(4.0)
-        .gap(4.0)
-        .radius(999.0)
-        .bg(Color::hex(0x151518))
-        .stroke(1.0, BORDER_SUBTLE);
+// a page's big title with the line under it
+pub fn page_head<'a>(ui: &mut Ui, title: &'static str, line: Option<String>, dim: f32) -> El<'a> {
+    let (big, small) = (ui.part("page-title", None, States::NONE), ui.part("page-text", None, States::NONE));
+    let words = |line: String| text_raw(line, small.text()).styled(&small).opacity(dim);
+    col().min_w(0.0).child(text(title, big.text()).styled(&big)).child_opt(line.map(words))
+}
+
+// the filters along a page's top, one of them on
+pub fn look_chips<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static str], on: usize) -> El<'a> {
+    let strip = ui.part("chips", None, States::NONE);
+    let mut row_of = row().self_start().wrap().styled(&strip);
     for (i, label) in labels.iter().enumerate() {
         let me = id_at(prefix, i);
-        let on = i == active;
-        let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.97);
-        let bg = if on {
-            PILL_ACTIVE
-        } else {
-            SURFACE_HOVER.with_alpha(lit)
-        };
-        strip = strip.child(
-            row()
-                .id(me)
-                .h(30.0)
-                .px(14.0)
-                .radius(999.0)
-                .center()
-                .no_shrink()
-                .bg(bg)
-                .scale(press)
-                .child(text(*label, bold(13.0, if on { TEXT } else { TEXT_SECONDARY }))),
-        );
+        let chip = ui.style(Some(&strip), "chip", Some(me), States::SELECTED.when(i == on));
+        row_of = row_of.child(row().id(me).center().no_shrink().styled(&chip).child(text(*label, chip.text().lines(1))));
     }
-    strip
+    row_of
+}
+
+// a search or filter field at the size and in the colours the look gives fields, big is for the one a page is about
+pub fn look_field<'a>(ui: &mut Ui, class: &'static str, placeholder: &'a str) -> TextFieldOpts<'a> {
+    let style = ui.part_as("field", class, None, States::NONE);
+    TextFieldOpts {
+        placeholder,
+        icon: Some("search"),
+        clearable: true,
+        font_size: style.num(Num::FontSize, 14.0),
+        height: style.num(Num::Height, 42.0),
+        radius: style.num(Num::Radius, 21.0),
+        px: style.num(Num::PadLeft, 16.0),
+        icon_size: style.num(Num::IconSize, 15.0),
+        border: style.num(Num::Border, 0.0) > 0.0,
+        tracking: -0.01,
+        bg: style.ink(crate::ui::Ink::Background),
+        ..TextFieldOpts::default()
+    }
 }
