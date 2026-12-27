@@ -1,4 +1,4 @@
-// the home page, a frameless full-bleed ambient hero banner and home shelves dissolving cleanly into PANEL
+// the home page, a full bleed hero carousel and then youtube music's own home shelves over the ambient wash
 
 use super::artwork::CoverStyle;
 use super::hero::{Hero, HeroAction, Personal};
@@ -6,14 +6,18 @@ use super::sections::{self, Look, Own, Row};
 use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
-use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, TEXT, TEXT_SECONDARY};
+use crate::gfx::{Color, Fill, Gpu, Rect, Renderer, RuntimeShader, Scene};
+use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, id, row, text, El, Ui};
-use crate::widgets::bounce;
+use crate::widgets::look_button;
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
 use mochy_core::recommend::RowKind;
 use mochy_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
 use std::collections::HashMap;
+use std::rc::Rc;
+
+// the wash before any cover has loaded, mochy's own deep plum and rose dimmed like a cover's grid is
+const RESTING_GRID: [[f32; 3]; 4] = [[0.18, 0.08, 0.22], [0.32, 0.1, 0.2], [0.12, 0.06, 0.16], [0.24, 0.12, 0.1]];
 
 pub enum Feed {
     Loading,
@@ -24,6 +28,7 @@ pub enum Feed {
 pub struct Home {
     pub feed: Feed,
     pub hero: Hero,
+    ambient: Rc<RuntimeShader>,
     library: Option<LibrarySnapshot>,
     recommended: Recommended,
     // built once when the feed, library or recommendations change, never inside a frame
@@ -43,15 +48,16 @@ struct Recommended {
 }
 
 impl Home {
-    pub fn new() -> Self {
-        Self {
+    pub fn new(gpu: &Gpu, renderer: &mut Renderer) -> Result<Self, String> {
+        Ok(Self {
             feed: Feed::Loading,
             hero: Hero::new(greeting()),
+            ambient: renderer.shader(gpu, include_str!("../shaders/ambient.agsl"))?,
             library: None,
             recommended: Recommended::default(),
             rows: Vec::new(),
             rows_built: false,
-        }
+        })
     }
 
     // one kind of recommendation row landed, and an empty one is a failed request so the rows already shown stay
@@ -78,7 +84,7 @@ impl Home {
         self.rebuild_rows();
     }
 
-    // updates the hero greeting when the user sets a profile name in onboarding
+    // updates the hero greeting when the user sets a profile name
     pub fn set_greeting_name(&mut self, name: &str) {
         let trimmed = name.trim();
         let next = if trimmed.is_empty() { greeting() } else { format!("Hello, {trimmed}") };
@@ -118,7 +124,7 @@ impl Home {
     }
 
     // updates the hero carousel cards, transitions, gacha spin, and swipe/click input
-    pub fn update_hero(&mut self, ui: &Ui, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> HeroAction {
+    pub fn update_hero(&mut self, ui: &mut Ui, current: Option<&SongItem>, playing: bool, time: f32) -> HeroAction {
         let page = match &self.feed {
             Feed::Ready(p) => Some(p),
             _ => None,
@@ -128,13 +134,26 @@ impl Home {
             None => Personal { picks: &self.recommended.picks, ..Personal::default() },
         };
         self.hero.sync(page, current, personal, time);
-        let scroll_y = ui.scroll_offset(id("home"));
-        let scroll_p = (scroll_y / Hero::height(viewport_h).max(1.0)).clamp(0.0, 1.0);
+        self.hero.measure(ui);
+        let scroll_p = (ui.scroll_offset(id("home")) / self.hero.height()).clamp(0.0, 1.0);
         self.hero.update(ui, current, playing, scroll_p, time)
     }
 
-    // the frameless hero banner owns the full-bleed ambient backdrop and dissolve into PANEL
-    pub fn backdrop(&self, _scene: &mut Scene, _area: Rect, _tint: Option<Color>) {}
+    // the moving colour wash behind the page while it loads, and once the feed is in the page under the hero stays black
+    pub fn backdrop(&self, scene: &mut Scene, area: Rect, time: f32, grid: Option<&[f32]>, paper: Color) {
+        if matches!(self.feed, Feed::Ready(_)) {
+            return;
+        }
+        let s = scene.scale();
+        let wash = Rect::new(area.x, area.y, area.w, area.h.min(620.0));
+        let resting: Vec<f32> = (0..16).flat_map(|i| { let c = RESTING_GRID[i % 4]; [c[0], c[1], c[2], 1.0] }).collect();
+        let grid = grid.unwrap_or(&resting);
+        let ambient = self.ambient.effect().float2("resolution", wash.w * s, wash.h * s).float("time", time).floats("grid", grid);
+        // quarter resolution is still well above the 4x4 grid's frequency and cuts ambient gpu work by four
+        scene.shader_scaled(wash, ambient, 0.25);
+        let fade = Fill::Linear { from: (0.0, wash.y), to: (0.0, wash.bottom()), start: paper.with_alpha(0.25), end: paper };
+        scene.fill(wash, 0.0, fade);
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> El<'a> {
@@ -142,25 +161,24 @@ impl Home {
         let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0);
         match &self.feed {
             Feed::Loading => {
-                let hero_h = Hero::height(viewport_h);
-                let base_bg = if crate::system::MOBILE { BG } else { PANEL };
-                page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg))
-                    .children((0..3).map(|i| skeleton_shelf(i, frame)))
+                let hero_h = self.hero.height();
+                page.child(div().w_full().h(hero_h).no_shrink().bg(SURFACE.with_alpha(0.45)))
+                    .children((0..3).map(|i| skeleton_shelf(ui, i, frame)))
             }
-            Feed::Failed => page.child(failed(ui, frame)).children(
+            Feed::Failed => page.pad(frame.top, 0.0, frame.bottom, 0.0).child(failed(ui, frame)).children(
                 self.rows.iter().enumerate().map(|(i, row)| shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref())),
             ),
             Feed::Ready(home) => {
-                let hero_h = Hero::height(viewport_h);
-                let hero = self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time);
+                let hero_h = self.hero.height();
+                let hero = self.hero.view(ui, covers, frame, scroll_y, current, playing, time);
                 // only build shelves overlapping the viewport plus a generous overscan, replacing far ones with exact-height spacers
                 let vis_top = scroll_y - 360.0;
                 let vis_bot = scroll_y + viewport_h + 360.0;
-                let mut y = hero_h;
-                let mut body = col();
+                let mut y = hero_h - 6.0;
+                let mut body = col().margin(-6.0, 0.0, 0.0, 0.0);
                 if self.rows_built {
                     for (i, row) in self.rows.iter().enumerate() {
-                        let h = shelves::shelf_height(&row.section, row.look);
+                        let h = shelves::shelf_height(ui, &row.section, row.look);
                         if y + h >= vis_top && y <= vis_bot {
                             body = body.child(shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref()));
                         } else {
@@ -170,7 +188,7 @@ impl Home {
                     }
                 } else {
                     for (i, s) in home.sections.iter().enumerate() {
-                        let h = shelves::shelf_height(s, Look::Auto);
+                        let h = shelves::shelf_height(ui, s, Look::Auto);
                         if y + h >= vis_top && y <= vis_bot {
                             body = body.child(shelves::shelf(ui, covers, s, Look::Auto, i, frame, self.library.as_ref()));
                         } else {
@@ -179,44 +197,40 @@ impl Home {
                         y += h;
                     }
                 }
-                page.child(hero).child(body)
+                page.child(hero).child(body.offset(0.0, frame.lift))
             }
         }
     }
 }
 
 // a shelf's shape in plain blocks while the real one is on its way
-fn skeleton_shelf<'a>(index: usize, frame: &Frame) -> El<'a> {
-    let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(6.0).bg(SURFACE);
-    let mut cards = row().align_start().gap(16.0).pad(2.0, 0.0, 6.0, frame.content_x).clip();
+fn skeleton_shelf<'a>(ui: &mut Ui, index: usize, frame: &Frame) -> El<'a> {
+    let sizes = shelves::Sizes::of(ui);
+    let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(6.0).bg(*SURFACE);
+    let mut cards = row().align_start().gap(sizes.gap).pad(2.0, 0.0, 6.0, frame.content_x).clip();
     for _ in 0..8 {
-        cards = cards.child(col().gap(8.0).p(6.0).child(block(126.0, 126.0).radius(10.0)).child(block(104.0, 12.0)).child(block(68.0, 10.0)));
+        cards = cards.child(col().gap(8.0).p(sizes.pad).child(block(sizes.art, sizes.art).radius(12.0)).child(block(sizes.art * 0.8, 12.0)).child(block(sizes.art * 0.5, 10.0)));
     }
     col()
-        .pad(12.0, 0.0, 16.0, 0.0)
+        .pad(sizes.over, 0.0, sizes.under, 0.0)
         .opacity(1.0 - index as f32 * 0.25)
-        .child(block(150.0, 18.0).margin(4.0, 0.0, 10.0, frame.content_x))
+        .child(block(160.0, 18.0).margin(5.0, 0.0, 15.0, frame.content_x))
         .child(cards)
 }
 
 // said plainly, with a way to try again
 fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
-    let button = |ui: &mut Ui, key, label, color| {
-        let ink = if key == "home-retry" { ACCENT_INK } else { TEXT };
-        let key = id(key);
-        let press = bounce(ui, key, 1.04, 0.94);
-        row().id(key).h(34.0).px(18.0).radius(17.0).bg(color).scale(press).child(text(label, bold(13.0, ink)))
-    };
+    let button = |ui: &mut Ui, key, label, class| look_button(ui, id(key), class, None, label);
     col()
         .gap(8.0)
-        .pad(frame.top + 12.0, frame.gutter, 0.0, frame.content_x)
-        .child(text("Couldn't load your home.", bold(20.0, TEXT)))
-        .child(text("Check your connection and try again.", font(14.0, TEXT_SECONDARY)))
+        .pad(12.0, frame.gutter, 0.0, frame.content_x)
+        .child(text("Couldn't load your home.", bold(20.0, *TEXT)))
+        .child(text("Check your connection and try again.", font(14.0, *TEXT_SECONDARY)))
         .child(row().wrap().gap(8.0).margin(8.0, 0.0, 0.0, 0.0)
-            .child(button(ui, "home-retry", "Try again", ACCENT))
-            .child(button(ui, "home-offline-library", "Library", SURFACE))
-            .child(button(ui, "home-offline-local", "Local", SURFACE))
-            .child(button(ui, "home-offline-downloads", "Downloads", SURFACE)))
+            .child(button(ui, "home-retry", "Try again", "primary"))
+            .child(button(ui, "home-offline-library", "Library", ""))
+            .child(button(ui, "home-offline-local", "Local", ""))
+            .child(button(ui, "home-offline-downloads", "Downloads", "")))
 }
 
 // says hello with the name from this computer's account, or a plain welcome when there's no name
@@ -301,8 +315,8 @@ mod tests {
             liked_songs: vec![song("l1")],
             recent_songs: vec![song("r1")],
             playlists: vec![
-                PlaylistSummary { id: "p1".into(), name: "Gym".into(), created_at: 1, song_ids: vec!["r1".into()], is_pinned: true, covers: vec!["https://covers/r1".into()], cover: Some("bl".into()), description: None, device_name: None, device_id: None, in_my_playlists: false },
-                PlaylistSummary { id: "p2".into(), name: "Chill".into(), created_at: 2, song_ids: vec![], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, in_my_playlists: false },
+                PlaylistSummary { id: "p1".into(), name: "Gym".into(), created_at: 1, song_ids: vec!["r1".into()], is_pinned: true, covers: vec!["https://covers/r1".into()], cover: Some("bl".into()), description: None, device_name: None, device_id: None, on_youtube: false, in_my_playlists: false },
+                PlaylistSummary { id: "p2".into(), name: "Chill".into(), created_at: 2, song_ids: vec![], is_pinned: false, covers: vec![], cover: None, description: None, device_name: None, device_id: None, on_youtube: false, in_my_playlists: false },
             ],
             on_repeat: None,
             forgotten_favorites: vec![song("f1")],

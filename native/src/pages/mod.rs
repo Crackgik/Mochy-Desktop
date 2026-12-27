@@ -5,17 +5,34 @@ pub mod artwork;
 pub mod collection;
 pub mod downloads;
 pub mod hero;
+mod hero_banner;
 pub mod home;
 pub mod library;
 pub mod local;
 pub mod search;
 pub mod sections;
 pub mod shelves;
+mod track_table;
 
 use crate::backend::{Backend, CollectionId};
 use crate::gfx::ImageId;
 use crate::images::Images;
+use crate::ui::{id, row, text, El, States, Ui};
 use mochy_core::youtube::models::{SongItem, YTItem};
+
+// the way back out of an album, a playlist or an artist, drawn by the shell on top of everything the page has
+pub fn back_button<'a>(ui: &mut Ui, me: &str, (x, y): (f32, f32)) -> El<'a> {
+    let me = id(me);
+    let style = ui.part("back", Some(me), States::NONE);
+    let words = ui.style(Some(&style), "back", None, States::NONE);
+    row()
+        .id(me)
+        .center()
+        .styled(&style)
+        .absolute(Some(y), None, None, Some(x))
+        .child(style.icon("arrowLeft", 16.0))
+        .child_if(style.is("content", "words"), || text("Back", words.text()))
+}
 
 // handed to a page while it builds, covers on demand and the song someone clicked, if any
 pub struct Covers<'c> {
@@ -57,6 +74,14 @@ impl<'c> Covers<'c> {
 
     pub fn get_fit(&mut self, url: &str, max_w: f32, max_h: f32) -> Option<(ImageId, f32)> {
         self.images.get_fit(self.backend, url, max_w, max_h, self.scale)
+    }
+
+    pub fn haze(&mut self, url: &str) -> Option<ImageId> {
+        self.images.haze(self.backend, url)
+    }
+
+    pub fn glare(&self, url: &str) -> f32 {
+        self.images.glare(url)
     }
 }
 

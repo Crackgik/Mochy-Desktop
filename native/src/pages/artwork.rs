@@ -233,7 +233,7 @@ fn grid_of<'s>(covers: impl Iterator<Item = &'s str>) -> Art<'s> {
 
 // the art at w by h cut to its shape, sitting on the surface colour until its pictures land, and covers come cropped to fill so any box works
 pub fn artwork<'a>(covers: &mut Covers<'_>, art: Art<'a>, shape: Shape, w: f32, h: f32) -> El<'a> {
-    let tile = div().size(w, h).no_shrink().radius(shape.radius(w, h)).bg(SURFACE).clip();
+    let tile = div().size(w, h).no_shrink().radius(shape.radius(w, h)).bg(*SURFACE).clip();
     match art {
         Art::Picture(url) | Art::Custom(url) => tile.child_opt(covers.get(url, w, h).map(|p| image(p).size(w, h))),
         Art::Mosaic(quarters) => tile.children(quarters.into_iter().enumerate().map(|(i, url)| quarter(covers, url, i, w * 0.5, h * 0.5))),
