@@ -1,26 +1,28 @@
-// an album or playlist detail view with a light theme top wash, compact 1:1 cover header, and unified full-width track table
+// an album or playlist, its cover down the left melting into its own colour or small on top of the list, whichever the look picks
 
 use super::shelves::Frame;
+use super::track_table::{Listing, Table};
 use super::{Covers, Opened};
 use crate::backend::{Collection, CollectionId};
-use crate::gfx::{Color, Fill, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::gfx::{Backdrop, Color, Edge, Fill, Layer, Mask, Rect, Scene};
+use crate::theme::{font, TEXT};
 use crate::transport::play_glyph;
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Reorder, Ui};
-use crate::widgets::{bounce, hover};
+use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Num, Reorder, States, Style, Ui};
+use crate::widgets::{look_button, styled_button};
 
-// unified 48px track table row (40px thumb + 4px vertical padding each side) with 2px gap => stride 50
-const THUMB: f32 = 40.0;
-const ROW_PAD: f32 = 4.0;
-const NAME_GAP: f32 = 10.0;
-const INDEX_W: f32 = 26.0;
-const TIME_W: f32 = 52.0;
-const MORE_W: f32 = 28.0;
-const GRIP_W: f32 = 28.0;
+// the cover takes this much of the width, its last stretch fading and blurring into the page's colour
+const COVER_FRAC: f32 = 0.48;
+const DISSOLVE: f32 = 300.0;
 
-const STRIDE: f32 = THUMB + ROW_PAD * 2.0 + 2.0;
-const LIFTED: Color = Color::hex(0x2a2a2e);
-const PILL_H: f32 = 34.0;
+// the table starts this far across and down, clear of the pill, and rows scrolling up fade out over the band above it
+const TABLE_FROM: f32 = 0.53;
+const TABLE_TOP: f32 = 116.0;
+const FADE_FROM: f32 = 60.0;
+const FADE_TO: f32 = 112.0;
+
+const LIST_RIGHT: f32 = 32.0;
+
+// a small square copy of the cover is fetched just to read its theme colour from
 const THEME_SAMPLE: f32 = 56.0;
 
 pub struct CollectionPage {
@@ -52,7 +54,9 @@ impl CollectionPage {
         if !self.editable || count == 0 {
             return (Reorder::default(), None);
         }
-        let drag = ui.reorder(id("collection-rows"), count, STRIDE, |i| id_at("collection-grip", i));
+        let style = ui.part("collection", None, States::NONE);
+        let stride = Table::of(ui, &style, 0.0).stride();
+        let drag = ui.reorder(id("collection-rows"), count, stride, |i| id_at("collection-grip", i));
         let Some((from, to, _)) = drag.dropped else { return (drag, None) };
         let Some(Ok(collection)) = self.loaded.as_mut() else { return (drag, None) };
         let moved = (collection.songs[from].id.clone(), collection.songs[to].id.clone());
@@ -73,295 +77,190 @@ impl CollectionPage {
         self.collection().map_or(&[], |c| c.songs.as_slice())
     }
 
-    // subtle linear theme wash at the top of the collection view (0 backdrop blurs)
-    pub fn backdrop(&self, scene: &mut Scene, covers: &mut Covers<'_>, area: Rect, theme: Color) {
-        if let Some(u) = self.cover() {
+    // the page's colour behind everything, and the figma-style square cover (or live animated canvas) melting into a flipped stretched blurred bottom via progressive blur
+    #[allow(clippy::too_many_arguments)]
+    pub fn backdrop(&self, ui: &mut Ui, scene: &mut Scene, covers: &mut Covers<'_>, area: Rect, theme: Color, live_canvas: Option<crate::gfx::ImageId>, canvas_fade: f32) {
+        let url = self.cover().map(str::to_string);
+        if let Some(u) = &url {
             let _ = covers.get(u, THEME_SAMPLE, THEME_SAMPLE);
         }
-        let wash = Rect::new(area.x, area.y, area.w, area.h.min(240.0));
+        if on_top(ui) {
+            // a quiet wash of the cover's colour, the cover itself sits in the list
+            let wash = Rect::new(area.x, area.y, area.w, area.h.min(240.0));
+            scene.fill(wash, 0.0, Fill::Linear { from: (wash.x, wash.y), to: (wash.x, wash.bottom()), start: theme.with_alpha(0.2), end: Color::TRANSPARENT });
+            return;
+        }
+        scene.fill(area, 0.0, theme);
+        let cw = area.w * COVER_FRAC;
+        let static_pic = url.as_deref().and_then(|u| covers.get(u, cw, cw));
+        let Some(active) = live_canvas.or(static_pic) else { return };
+
+        let rect = Rect::new(area.x, area.y, cw, area.h);
+        // a true square cover on top, capped at 74% of the height so the blurred panel below always has room for the title and buttons
+        let sq = cw.min(area.h * 0.74);
+        let overlap = (sq * 0.14).clamp(48.0, 88.0);
+        let top_rect = Rect::new(area.x, area.y, cw, sq);
+        let bot_y = (area.y + sq - overlap).max(area.y);
+        let bot_rect = Rect::new(area.x, bot_y, cw, area.bottom() - bot_y);
+        let glare = url.as_deref().map_or(0.0, |u| covers.glare(u));
+
+        scene.push_layer(Layer::new(rect).mask(Mask::linear((rect.right() - DISSOLVE, 0.0), (rect.right(), 0.0), 1.0, 0.0).eased()));
+
+        // 1. blurred flipped bottom extension underneath so the square cover melts into it with zero seam line
+        scene.push_layer(Layer::new(bot_rect).blur(32.0));
+        scene.image_uv(active, bot_rect, [0.0, 1.0, 1.0, 0.22], 0.0, 1.0);
+        scene.pop_layer();
+
+        // 2. crisp square artwork on top, its bottom edge eased smoothly into the blurred reflection below
+        scene.push_layer(Layer::new(top_rect).mask(Mask::linear((0.0, area.y + sq - overlap), (0.0, area.y + sq), 1.0, 0.0).eased()));
+        if let Some(st) = static_pic {
+            if canvas_fade < 0.999 {
+                scene.image(st, top_rect, 0.0, 1.0);
+            }
+        }
+        if let Some(cv) = live_canvas {
+            if canvas_fade > 0.001 {
+                scene.image(cv, top_rect, 0.0, canvas_fade);
+            }
+        }
+        scene.pop_layer();
+
+        // 3. progressive blur on top across the lower transition so the square cover dissolves silkily into the blurred bottom
+        let seam_h = (sq * 0.30).clamp(96.0, 175.0);
+        let prog_y = (area.y + sq - seam_h).max(area.y);
+        let prog_rect = Rect::new(area.x, prog_y, cw, area.bottom() - prog_y);
+        scene.backdrop(Backdrop::progressive(prog_rect, 38.0, Edge::Bottom).ramp(0.62));
+
+        // 4. readability shade under title & play/shuffle controls, inside the horizontal dissolve layer
+        let foot_y = (area.y + sq - seam_h * 0.5).max(area.y);
+        let foot = Rect::new(area.x, foot_y, cw, area.bottom() - foot_y);
         scene.fill(
-            wash,
+            foot,
             0.0,
             Fill::Linear {
-                from: (wash.x, wash.y),
-                to: (wash.x, wash.bottom()),
-                start: theme.with_alpha(0.20),
-                end: Color::TRANSPARENT,
+                from: (0.0, foot.y),
+                to: (0.0, foot.bottom()),
+                start: Color::TRANSPARENT,
+                end: Color::BLACK.with_alpha(0.52 + 0.28 * glare),
             },
         );
+        scene.pop_layer();
+
+        // right-edge progressive blur melting the cover stack smoothly into the theme colour behind the song table
+        let band = Backdrop::progressive(Rect::new(rect.right() - DISSOLVE - 50.0, area.y, DISSOLVE + 110.0, area.h), 54.0, Edge::Right);
+        scene.backdrop(band.mask(Mask::linear((rect.right(), 0.0), (rect.right() + 60.0, 0.0), 1.0, 0.0)));
     }
 
     // playing is the song playing now, if any, so its row and the play pill can show it
     #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, playing: Option<&str>, sounding: bool, drag: &Reorder) -> (El<'a>, Action) {
-        let mut action = Action::None;
-        if ui.clicked(id("collection-back")) {
-            action = Action::Back;
+        let mut action = [("collection-back", Action::Back), ("collection-play", Action::Play(0)), ("collection-shuffle", Action::Shuffle), ("collection-retry", Action::Retry), ("collection-download", Action::Download)]
+            .into_iter()
+            .find_map(|(me, action)| ui.clicked(id(me)).then_some(action))
+            .unwrap_or(Action::None);
+        let style = ui.part("collection", None, States::NONE);
+        let mine = self.songs().iter().any(|s| Some(s.id.as_str()) == playing);
+        let words = self.words(ui, &style, mine && sounding);
+        let listing = |first_y| Listing { playing, editable: self.editable, drag, first_y, view_h: area.h };
+        if on_top(ui) {
+            let (top, right, bottom, left) = (style.num(Num::PadTop, frame.top), frame.gutter, frame.bottom, frame.content_x);
+            let table = Table::of(ui, &style, frame.width - left - right);
+            let (cover, size) = self.small_cover(ui, covers, &style);
+            let heading = row().w_full().h(size).no_shrink().gap(20.0).align_center().margin(0.0, 0.0, 16.0, 0.0).child(cover).child(words.grow(1.0).min_w(0.0));
+            let first_y = top + size + 16.0 + table.gap() + table.head_height();
+            let list = col().scroll_y(id("collection-rows")).w_full().h_full().gap(table.gap()).pad(top, right, bottom, left).child(heading);
+            let list = self.songs_in(ui, covers, &table, list, listing(first_y), &mut action);
+            return (list, action);
         }
-        if ui.clicked(id("collection-play")) {
-            action = Action::Play(0);
-        }
-        if ui.clicked(id("collection-shuffle")) {
-            action = Action::Shuffle;
-        }
-        if ui.clicked(id("collection-retry")) {
-            action = Action::Retry;
-        }
-        let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-        let cover_size = if usable < 560.0 { 116.0 } else { 172.0 };
-        let show_album = usable >= 720.0;
-        let album_w = (usable * 0.22).clamp(130.0, 210.0);
+        let cw = area.w * COVER_FRAC;
+        // the words keep clear of the open menu too, which moves the page's own margin
+        let pad_x = (cw * 0.12).clamp(36.0, 96.0).max(frame.content_x);
+        let words = words.absolute(None, None, Some(area.h * 0.08), Some(pad_x)).w((cw - pad_x * 1.5).max(180.0));
+        // the column titles scroll with the songs, so the list reads as one table
+        let (table_x, top) = (area.w * TABLE_FROM, frame.back.1.max(TABLE_TOP));
+        let table = Table::of(ui, &style, area.w - table_x - LIST_RIGHT);
+        // the bar runs alongside the songs, below the column titles and the fade band the page paints over the top
+        let list = col()
+            .scroll_y(id("collection-rows"))
+            .scrollbar_clear(top.max(FADE_TO), 24.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(table.gap())
+            .pad(top, LIST_RIGHT, 60.0, 0.0);
+        let list = self.songs_in(ui, covers, &table, list, listing(top + table.head_height()), &mut action);
+        let side = col().absolute(Some(0.0), Some(0.0), Some(0.0), Some(table_x)).child(list);
+        (div().w_full().h_full().child(words).child(side), action)
+    }
 
+    // the column titles and the songs under them, or what stands in for the songs
+    fn songs_in<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, table: &Table, list: El<'a>, listing: Listing<'_>, action: &mut Action) -> El<'a> {
+        let list = list.child(table.head(ui, self.editable));
+        match &self.loaded {
+            None => list.children(table.waiting()),
+            Some(Err(message)) => list
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(15.0, Color::WHITE.with_alpha(0.75))))
+                .child(look_button(ui, id("collection-retry"), "primary", None, "Try again").self_start().margin(10.0, 0.0, 0.0, 0.0)),
+            Some(Ok(collection)) => table.rows(ui, covers, collection, &listing, list, action),
+        }
+    }
+
+    // the title, the line under it and the buttons
+    fn words<'a>(&'a self, ui: &mut Ui, style: &Style, sounding: bool) -> El<'a> {
         let (title, subtitle) = match self.collection() {
             Some(c) => (c.title.as_str(), c.subtitle.as_str()),
             None => (self.opened.title.as_str(), ""),
         };
-        let eyebrow = match &self.opened.id {
-            CollectionId::Album(_) => "Album",
-            CollectionId::Playlist(_) => "Playlist",
-        };
-        let mine = self.songs().iter().any(|s| Some(s.id.as_str()) == playing);
-        let sounding_here = mine && sounding;
-
-        let back_id = id("collection-back");
-        let back_lit = hover(ui, back_id);
-        let back_btn = row()
-            .id(back_id)
-            .self_start()
-            .h(32.0)
-            .px(12.0)
-            .gap(6.0)
-            .radius(16.0)
+        let (big, small) = (ui.style(Some(style), "collection-title", None, States::NONE), ui.style(Some(style), "collection-text", None, States::NONE));
+        let can_download = matches!(self.opened.id, CollectionId::Playlist(_)) && self.collection().is_some_and(|c| !c.songs.is_empty() || c.continuation.is_some());
+        let buttons = row()
+            .wrap()
+            .gap(9.0)
             .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, back_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("arrowLeft", 13.0, TEXT))
-            .child(text("Back", bold(13.0, TEXT)));
-
-        let play_id = id("collection-play");
-        let play_lit = hover(ui, play_id);
-        let play_press = bounce(ui, play_id, 1.0, 0.95);
-        let glyph = play_glyph(ui, play_id, sounding_here, (12.0, 14.0), ACCENT_INK);
-        let play = row()
-            .id(play_id)
-            .h(PILL_H)
-            .px(16.0)
-            .gap(7.0)
-            .align_center()
-            .radius(PILL_H * 0.5)
-            .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
-            .scale(play_press)
-            .child(glyph)
-            .child(text(if sounding_here { "Pause" } else { "Play" }, bold(13.0, ACCENT_INK)));
-
-        let shuffle_id = id("collection-shuffle");
-        let shuffle_lit = hover(ui, shuffle_id);
-        let shuffle_press = bounce(ui, shuffle_id, 1.0, 0.94);
-        let shuffle = row()
-            .id(shuffle_id)
-            .h(PILL_H)
-            .px(14.0)
-            .gap(6.0)
-            .radius(PILL_H * 0.5)
-            .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, shuffle_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .scale(shuffle_press)
-            .child(icon("shuffle", 14.0, TEXT))
-            .child(text("Shuffle", bold(13.0, TEXT)));
-        let download_id = id("collection-download");
-        let can_download = matches!(self.opened.id, CollectionId::Playlist(_)) && self.collection().is_some_and(|collection| {
-            !collection.songs.is_empty() || collection.continuation.is_some()
-        });
-        if can_download && ui.clicked(download_id) {
-            action = Action::Download;
-        }
-
-        let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
-        let cover_box = match cover_img {
-            Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, BORDER_SUBTLE),
-            None => row()
-                .size(cover_size, cover_size)
-                .no_shrink()
-                .radius(12.0)
-                .center()
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(icon("music", 32.0, TEXT_SECONDARY)),
-        };
-
-        let meta_col = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(6.0)
-            .child(text(eyebrow, font(12.0, TEXT_SECONDARY)))
-            .child(text_raw(title, bold(28.0, TEXT).line_height(1.1).lines(2)))
-            .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, TEXT_SECONDARY).lines(1)))
-            .child(row().gap(8.0).align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle)
-                .child_if(can_download, || super::downloads::button(ui, download_id, "Download playlist")));
-
-        let hero_block_h = 32.0 + 16.0 + cover_size + 16.0;
-        let hero_block = col()
-            .w_full()
-            .h(hero_block_h)
-            .no_shrink()
-            .child(back_btn.margin(0.0, 0.0, 16.0, 0.0))
-            .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
-
-        let head_h = frame.top + hero_block_h + 2.0 + 30.0 + 2.0;
-        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, &mut action);
-        (view, action)
+            .margin(14.0, 0.0, 0.0, 0.0)
+            .child(play_button(ui, style, sounding))
+            .child(button(ui, style, "collection-shuffle", "round", "shuffle", ""))
+            .child_if(can_download, || button(ui, style, "collection-download", "", "download", "Download playlist"));
+        col()
+            .child(text_raw(title, big.text().lines(2)))
+            .child_if(!subtitle.is_empty(), || text_raw(subtitle, small.text().lines(1)).margin(4.0, 0.0, 0.0, 0.0))
+            .child(buttons)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn rows<'a>(
-        &'a self,
-        ui: &mut Ui,
-        covers: &mut Covers<'_>,
-        frame: &Frame,
-        hero_block: El<'a>,
-        head_h: f32,
-        viewport_h: f32,
-        show_album: bool,
-        album_w: f32,
-        playing: Option<&str>,
-        drag: &Reorder,
-        action: &mut Action,
-    ) -> El<'a> {
-        let list_id = id("collection-rows");
-        let list = col()
-            .scroll_y(list_id)
-            .w_full()
-            .h_full()
-            .gap(2.0)
-            .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
-            .child(hero_block)
-            .child(header(show_album, album_w, self.editable));
-        match &self.loaded {
-            None => {
-                let block = |w: f32| div().h(12.0).w(w).radius(6.0).bg(SURFACE);
-                let skeleton = move |_| {
-                    row()
-                        .h(THUMB + ROW_PAD * 2.0)
-                        .px(6.0)
-                        .gap(NAME_GAP)
-                        .align_center()
-                        .child(div().w(INDEX_W).no_shrink())
-                        .child(div().size(THUMB, THUMB).radius(8.0).bg(SURFACE))
-                        .child(block(180.0))
-                };
-                list.children((0..10).map(skeleton))
-            }
-            Some(Err(message)) => list
-                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)).margin(12.0, 0.0, 0.0, 0.0))
-                .child(row().id(id("collection-retry")).self_start().h(34.0).px(16.0).radius(17.0).margin(10.0, 0.0, 0.0, 0.0).bg(ACCENT).child(text("Try again", bold(13.0, ACCENT_INK)))),
-            Some(Ok(collection)) => {
-                let count = collection.songs.len();
-                let stride = STRIDE;
-                let scroll_y = ui.scroll_offset(list_id);
-                let start = (((scroll_y - head_h) / stride).floor() as isize - 3).clamp(0, count as isize) as usize;
-                let end = (((scroll_y - head_h + viewport_h) / stride).ceil() as isize + 3).clamp(start as isize, count as isize) as usize;
-                let mut list = list;
-                if start > 0 {
-                    list = list.child(div().h((start as f32 * stride - 2.0).max(0.0)).no_shrink());
-                }
-                for (i, song) in collection.songs[start..end].iter().enumerate().map(|(k, s)| (start + k, s)) {
-                    let me = id_at("collection-row", i);
-                    let more = id_at("collection-more", i);
-                    if ui.clicked(me) {
-                        *action = Action::Play(i);
-                    }
-                    if ui.clicked(more) {
-                        *action = Action::Menu(i, false);
-                    }
-                    if ui.context_clicked(me) || ui.context_clicked(more) {
-                        *action = Action::Menu(i, true);
-                    }
-                    let lit = hover(ui, me).max(hover(ui, more));
-                    let more_lit = hover(ui, more);
-                    let current = Some(song.id.as_str()) == playing;
-                    let thumb = covers.get(&song.thumbnail, THUMB, THUMB);
-                    let art = div()
-                        .size(THUMB, THUMB)
-                        .no_shrink()
-                        .radius(8.0)
-                        .bg(SURFACE)
-                        .clip()
-                        .child_opt(thumb.map(|t| image(t).size(THUMB, THUMB)))
-                        .child_if(current, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, TEXT)));
-                    let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
-                    let more_button = row()
-                        .id(more)
-                        .w(MORE_W)
-                        .h(28.0)
-                        .no_shrink()
-                        .radius(8.0)
-                        .center()
-                        .opacity(if lit > 0.01 { lit } else { 0.35 })
-                        .bg(SURFACE_HOVER.with_alpha(more_lit))
-                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, lit.max(more_lit))));
-                    let mut line = row()
-                        .id(me)
-                        .w_full()
-                        .h(THUMB + ROW_PAD * 2.0)
-                        .px(6.0)
-                        .gap(NAME_GAP)
-                        .radius(10.0)
-                        .align_center()
-                        .bg(if current { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(lit) })
-                        .child(row().w(INDEX_W).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, TEXT_TERTIARY))))
-                        .child(art)
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .child(text_raw(song.title.as_str(), font(13.5, TEXT).lines(1)))
-                                .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))),
-                        )
-                        .child_if(show_album, || text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
-                        .child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, TEXT_TERTIARY).lines(1)).w(TIME_W).no_shrink())
-                        .child(more_button);
-                    if self.editable {
-                        let grip = id_at("collection-grip", i);
-                        let grip_lit = hover(ui, grip);
-                        line = line.child(row().id(grip).w(GRIP_W).h(28.0).no_shrink().radius(8.0).center().bg(SURFACE_HOVER.with_alpha(grip_lit)).child(icon("list", 14.0, TEXT_TERTIARY.lerp(TEXT, lit.max(grip_lit)))));
-                        let shift = ui.reorder_shift(drag, i, id(&song.id), STRIDE);
-                        if drag.lifts(i) {
-                            line = line.bg(LIFTED).shadow(10.0, 24.0, Color::BLACK.with_alpha(0.45));
-                        }
-                        line = line.offset(0.0, shift);
-                    }
-                    list = list.child(line);
-                }
-                if end < count {
-                    list = list.child(div().h(((count - end) as f32 * stride - 2.0).max(0.0)).no_shrink());
-                }
-                list
-            }
+    fn small_cover<'a>(&self, ui: &mut Ui, covers: &mut Covers<'_>, style: &Style) -> (El<'a>, f32) {
+        let cover = ui.style(Some(style), "collection-cover", None, States::NONE);
+        let size = cover.num(Num::Width, 172.0);
+        let box_of = |el: El<'a>| el.styled(&cover).size(size, size).no_shrink();
+        let art = self.cover().and_then(|url| covers.get(url, size, size));
+        (art.map_or_else(|| box_of(row().center().child(icon("music", size * 0.2, *TEXT))), |art| box_of(image(art))), size)
+    }
+
+    // the page's own colour over the band above the table so rows scrolling up fade out instead of being cut off, a gradient costs nothing where a mask layer would redraw the whole table
+    pub fn top_fade(&self, ui: &mut Ui, scene: &mut Scene, area: Rect, theme: Color) {
+        if on_top(ui) {
+            return;
         }
+        let x = area.x + area.w * TABLE_FROM;
+        let band = Rect::new(x, area.y, area.right() - x, FADE_TO);
+        let solid = Rect::new(x, area.y, band.w, FADE_FROM);
+        scene.fill(solid, 0.0, theme);
+        scene.fill(Rect::new(x, area.y + FADE_FROM, band.w, FADE_TO - FADE_FROM), 0.0, Fill::Linear { from: (0.0, area.y + FADE_FROM), to: (0.0, area.y + FADE_TO), start: theme, end: theme.with_alpha(0.0) });
     }
 }
 
-// column titles aligned with the full-width track table rows
-fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
-    let label = |words: &'static str| text(words, font(11.5, TEXT_TERTIARY));
-    row()
-        .h(30.0)
-        .no_shrink()
-        .px(6.0)
-        .gap(NAME_GAP)
-        .align_center()
-        .child(row().w(INDEX_W).no_shrink().justify_center().child(label("#")))
-        .child(div().w(THUMB).no_shrink())
-        .child(row().grow(1.0).min_w(0.0).child(label("Title")))
-        .child_if(show_album, || row().w(album_w).no_shrink().child(label("Album")))
-        .child(row().w(TIME_W).no_shrink().child(label("Time")))
-        .child(div().w(MORE_W).no_shrink())
-        .child_if(editable, || div().w(GRIP_W).no_shrink())
+// whether the look wants the cover small above a full width list, which is also the only way it fits a phone
+pub fn on_top(ui: &mut Ui) -> bool {
+    ui.part("collection", None, States::NONE).is("layout", "table")
 }
 
-fn clock(seconds: i64) -> String {
-    let s = seconds.max(0);
-    format!("{}:{:02}", s / 60, s % 60)
+fn button<'a>(ui: &mut Ui, inside: &Style, me: &str, class: &'static str, glyph: &'static str, words: &'static str) -> El<'a> {
+    let style = ui.styled(Some(inside), "button", class, Some(id(me)), States::NONE);
+    styled_button(&style, id(me), Some(glyph), words)
+}
+
+fn play_button<'a>(ui: &mut Ui, inside: &Style, sounding: bool) -> El<'a> {
+    let me = id("collection-play");
+    let style = ui.styled(Some(inside), "button", "primary", Some(me), States::NONE);
+    let size = style.num(Num::IconSize, 12.0);
+    let glyph = play_glyph(ui, me, sounding, (size, size * 1.17), style.color());
+    row().id(me).center().styled(&style).child(glyph).child(text(if sounding { "Pause" } else { "Play" }, style.text().lines(1)))
 }
