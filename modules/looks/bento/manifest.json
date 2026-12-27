@@ -1,0 +1,13 @@
+{
+  "id": "look-bento",
+  "name": "Bento",
+  "version": "1.0",
+  "author": "Mochy",
+  "description": "Everything in tidy panels, with a wide menu on the left and the player along the bottom.",
+  "look": { "style": "look.css" },
+  "settings": [
+    { "key": "tint", "label": "Accent colour", "type": "color", "default": "#e4e4e7" },
+    { "key": "corners", "label": "Panel corners", "type": "range", "default": "12", "options": ["0", "24", "1"] },
+    { "key": "covers", "label": "Cover shape", "type": "select", "default": "square", "options": ["square", "round"] }
+  ]
+}

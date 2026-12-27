@@ -1,0 +1,1 @@
+{ "id": "classic", "name": "Classic", "version": "1.0", "author": "Mochy", "description": "Mochy the way it was up to 1.0.8, with the glass menu on the left.", "look": { "style": "look.css" } }

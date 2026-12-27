@@ -1,0 +1,1 @@
+{ "id": "mochy", "name": "Mochy", "version": "2.0", "author": "Mochy", "description": "Covers fill the window, the player floats on top and the menu fades in from the side.", "look": { "style": "look.css" } }

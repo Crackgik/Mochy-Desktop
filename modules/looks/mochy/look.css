@@ -1,0 +1,394 @@
+/* mochy's own look, and the sheet every other look is laid over, so a look only has to write what it wants different */
+
+app {
+    /* one point of the drawing this look comes from, which was made for a window 1728 wide */
+    --u: clamp(0.74px, 0.0579vw, 1px);
+    /* how far down the logo sits, lower on a mac so the window's own buttons have room above it */
+    --corner-top: max(42px, calc(var(--u) * 44));
+    --back-top: calc(var(--u) * 46);
+
+    --bg: #000000;
+    --panel: #0c0c0d;
+    --surface: #1d1d20;
+    --surface-hover: #2a2a2e;
+    --pill-active: #2c2c2e;
+    --border: rgba(255, 255, 255, 0.06);
+    --border-glass: rgba(255, 255, 255, 0.08);
+    --text: #ffffff;
+    --text-secondary: rgba(255, 255, 255, 0.64);
+    --text-tertiary: rgba(255, 255, 255, 0.38);
+    --accent: #f1f1f2;
+    --accent-ink: #0b0b0c;
+    --glass: rgba(20, 20, 22, 0.72);
+    --glass-blur: 48px;
+    --glass-saturation: 1.8;
+    --panel-radius: 0px;
+    --menu: #232323;
+    --menu-tile: #333333;
+    --menu-hover: #414141;
+    --settings: #151515;
+    --settings-card: #1f1f1f;
+    --tracking-body: -0.04;
+    --tracking-title: -0.04;
+
+    color: var(--text);
+    font-size: 13px;
+    letter-spacing: var(--tracking-body);
+}
+
+app.mac {
+    --corner-top: max(56px, calc(var(--u) * 58));
+    --back-top: var(--corner-top);
+}
+
+main { background: var(--bg) }
+
+/* the room around the words of a page, top right bottom left */
+content {
+    padding: max(96px, calc(var(--u) * 138)) clamp(28px, 4.28vw, 74px) 96px calc(var(--u) * 82);
+    transition: padding 0.46s smooth;
+}
+app:open content { padding-left: calc(var(--u) * 120) }
+
+top-fade {
+    height: max(148px, calc(var(--u) * 190));
+    backdrop-filter: blur(36px);
+    tint: page;
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0.55) 20%, rgba(0, 0, 0, 0.38) 42%, rgba(0, 0, 0, 0.19) 64%, rgba(0, 0, 0, 0.06) 83%, transparent);
+    transition: opacity 0.24s ease;
+}
+top-fade.resting { opacity: 0 }
+
+back {
+    top: var(--back-top);
+    left: calc(var(--u) * 92);
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    icon-size: 16px;
+    backdrop-filter: blur(24px) saturate(1.4);
+    background: rgba(0, 0, 0, 0.35);
+    border: 0.75px solid rgba(255, 255, 255, 0.08);
+    transition: background 0.16s ease, transform 0.2s ease;
+}
+app:open back { left: calc(var(--u) * 130) }
+back:hover { background: rgba(0, 0, 0, 0.5); transform: scale(1.06) }
+back:active { transform: scale(0.92) }
+
+/* the menu on the left, a shadow that fades in from the edge with the pages on it */
+rail {
+    left: 0px;
+    top: 0px;
+    bottom: 0px;
+    width: calc(var(--u) * 200);
+    padding: calc(var(--corner-top) + calc(var(--u) * 12) + 39px) calc(var(--u) * 80) 20px 0px;
+    /* the fade below in whatever colour the open page has */
+    tint: page;
+    background: linear-gradient(to right, black, rgba(0, 0, 0, 0.94) 8%, rgba(0, 0, 0, 0.84) 16%, rgba(0, 0, 0, 0.71) 24%, rgba(0, 0, 0, 0.56) 32%, rgba(0, 0, 0, 0.41) 40%, rgba(0, 0, 0, 0.275) 48%, rgba(0, 0, 0, 0.165) 56%, rgba(0, 0, 0, 0.085) 64%, rgba(0, 0, 0, 0.035) 72%, rgba(0, 0, 0, 0.01) 80%, transparent 90%, transparent);
+    opacity: 0;
+    transform: translateX(-28px);
+    transition: opacity 0.34s ease, transform 0.46s smooth;
+    content: "home library search local downloads / playlists / toggle profile";
+}
+app:open rail { opacity: 1; transform: translateX(0px) }
+
+rail-nav { align-items: center; gap: calc(var(--u) * 12) }
+rail-list { align-items: center; gap: 12px; padding: 4px 0px 16px 0px }
+rail-item {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    icon-size: max(18px, calc(var(--u) * 24));
+    color: rgba(255, 255, 255, 0.62);
+    transition: color 0.16s ease, transform 0.2s ease;
+}
+rail-item:hover { color: white; transform: scale(1.1) }
+rail-item:active { transform: scale(0.9) }
+rail-item:selected { color: white }
+rail-item.playlist, rail-item.liked, rail-item.new { width: 34px; height: 34px }
+rail-name { display: none }
+rail-line { height: 1px; margin: 14px calc(var(--u) * 39.5); background: rgba(255, 255, 255, 0.4) }
+rail-cover {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.12);
+    icon-size: 15px;
+    font-size: 13px;
+    font-weight: bold;
+}
+rail-cover.new { border-radius: 50%; background: transparent; border: 1.5px solid rgba(255, 255, 255, 0.34) }
+rail-profile { width: 30px; background: rgba(255, 255, 255, 0.12); color: rgba(255, 255, 255, 0.7) }
+
+/* mochy's mark, with the button that opens the menu under it, where home sits once it's open */
+rail-corner {
+    left: calc(var(--u) * 60 - 26px);
+    top: var(--corner-top);
+    width: 52px;
+    align-items: center;
+    gap: calc(var(--u) * 12 + 3px);
+    content: "mark toggle";
+}
+rail-mark {
+    width: 40px;
+    height: 36px;
+    icon-size: max(27px, calc(var(--u) * 33));
+    color: rgba(255, 255, 255, 0.42);
+    transition: color 0.2s ease, transform 0.24s smooth;
+}
+rail-mark:hover { color: white; transform: scale(1.06) }
+rail-mark:active { transform: scale(0.92) }
+rail-toggle {
+    width: 36px;
+    height: 42px;
+    icon-size: max(18px, calc(var(--u) * 24));
+    color: rgba(255, 255, 255, 0.62);
+    transition: color 0.16s ease, transform 0.2s ease;
+}
+rail-toggle:hover { color: white; transform: scale(1.1) }
+rail-toggle:active { transform: scale(0.9) }
+app:open rail-toggle { display: none }
+
+/* the player, a glass pill with no outline and heavy icons */
+bar {
+    top: 24px;
+    left: 24px;
+    right: 24px;
+    height: 48px;
+    padding: 5px 11px 5px 7px;
+    gap: 8px;
+    border-radius: 50%;
+    background: rgba(20, 20, 22, 0.72);
+    backdrop-filter: blur(48px) saturate(1.8);
+    box-shadow: 0px 12px 32px rgba(0, 0, 0, 0.48);
+    align-items: center;
+    content: "song previous play next line shuffle repeat queue lyrics progress";
+}
+bar-song {
+    height: 38px;
+    align-items: center;
+    gap: 9px;
+    padding: 3px 8px 3px 3px;
+    border-radius: 50%;
+    transition: background 0.16s ease, opacity 0.16s ease, transform 0.2s ease;
+}
+bar-song:hover { background: rgba(255, 255, 255, 0.08) }
+bar-song:active { transform: scale(0.98) }
+bar-cover { width: 32px; height: 32px; border-radius: 9px; background: #3a3a3a; color: rgba(255, 255, 255, 0.6) }
+bar-words { flex-direction: column; gap: 1px; min-width: 0px; max-width: 170px }
+bar-title { font-size: 12.5px; font-weight: bold }
+bar-artist { font-size: 11px; color: var(--text-secondary) }
+bar-button {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    icon-size: 16px;
+    icon-weight: 2.8;
+    color: rgba(255, 255, 255, 0.94);
+    transition: background 0.16s ease, color 0.16s ease, transform 0.18s ease;
+}
+bar-button:hover { background: rgba(255, 255, 255, 0.11); color: white; transform: scale(1.06) }
+bar-button:active { transform: scale(0.9) }
+bar-button:disabled { opacity: 0.4 }
+bar-button.play { width: 34px; height: 34px; icon-size: 19px }
+bar-button.previous, bar-button.next { icon-size: 20px }
+bar-button:open { background: rgba(255, 255, 255, 0.17); color: white }
+bar-dot { width: 3.5px; height: 3.5px; bottom: 1px; border-radius: 50%; background: white; opacity: 0; transition: opacity 0.2s ease }
+bar-dot:selected { opacity: 1 }
+bar-line { width: 1px; height: 18px; margin: 0px 3px; background: rgba(255, 255, 255, 0.16) }
+bar-seek { height: 2px; background: rgba(255, 255, 255, 0.12); left: 20px; right: 20px; bottom: 0px; transition: height 0.16s ease }
+bar-seek:hover, bar-seek:active { height: 3.5px }
+bar-fill { background: rgba(255, 255, 255, 0.92) }
+bar-time { font-size: 11px; color: var(--text-tertiary) }
+
+/* the cover on top of home/* the cover on top of home, the picture is gone by the time the first shelf starts */
+hero { height: clamp(500px, 84vh, 900px); layout: full }
+hero-shade { height: 52vh; background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.5) 40%, black 72%, black) }
+hero-words { bottom: calc(var(--u) * 48); max-width: calc(var(--u) * 900) }
+hero-title { font-size: calc(var(--u) * 60); font-weight: bold; letter-spacing: -0.055; line-height: 1.06 }
+hero-text {
+    gap: calc(var(--u) * 8);
+    margin: 2px 0px 0px 0px;
+    font-size: max(20px, calc(var(--u) * 32));
+    font-weight: bold;
+    letter-spacing: -0.05;
+    color: rgba(255, 255, 255, 0.7);
+}
+hero-label { gap: 8px; margin: 0px 0px 6px 0px; font-size: max(15px, calc(var(--u) * 20)); font-weight: bold; color: rgba(255, 255, 255, 0.7) }
+hero-button {
+    height: calc(var(--u) * 59);
+    min-width: calc(var(--u) * 171);
+    padding: 0px calc(var(--u) * 28);
+    gap: calc(var(--u) * 10);
+    margin: calc(var(--u) * 24) 0px 0px 0px;
+    border-radius: 50%;
+    background: #4c4c4c;
+    color: white;
+    font-size: max(14.5px, calc(var(--u) * 19));
+    font-weight: bold;
+    icon-size: max(14px, calc(var(--u) * 18));
+    transition: background 0.18s ease, transform 0.22s smooth;
+}
+hero-button:hover { background: #636363; transform: scale(1.03) }
+hero-button:active { transform: scale(0.95) }
+hero-dots { bottom: calc(var(--u) * 204); gap: calc(var(--u) * 5); opacity: 1 }
+hero-dot { width: max(8px, calc(var(--u) * 12)); height: max(8px, calc(var(--u) * 12)); border-radius: 50%; background: rgba(255, 255, 255, 0.42); transition: background 0.3s ease, width 0.36s smooth }
+hero-dot:hover { background: rgba(255, 255, 255, 0.7) }
+hero-dot:selected { background: white }
+
+/* the rows of home and artist pages */
+shelf { padding: calc(var(--u) * 36) 0px 0px 0px; gap: calc(var(--u) * 34) }
+shelf-head { gap: 10px; padding: 5px 12px; margin: 0px 0px calc(var(--u) * 24) 0px; border-radius: 50%; color: rgba(255, 255, 255, 0.5); transition: background 0.16s ease }
+shelf-head:hover { background: rgba(255, 255, 255, 0.07) }
+shelf-title { font-size: calc(var(--u) * 30); font-weight: bold; letter-spacing: -0.055; line-height: 1.2; color: rgba(255, 255, 255, 0.73) }
+shelf-title:hover { color: white }
+shelf-text { font-size: max(12.5px, calc(var(--u) * 15)); color: rgba(255, 255, 255, 0.45) }
+
+card { width: calc(var(--u) * 207); padding: 0px; transition: transform 0.2s ease }
+card:active { transform: scale(0.97) }
+card-cover { border-radius: calc(var(--u) * 34); transition: transform 0.26s smooth }
+card-cover:hover { transform: scale(1.03) }
+card-title { margin: 11px 0px 0px 0px; font-size: max(13px, calc(var(--u) * 16)); color: var(--text) }
+card-text { margin: 2px 0px 0px 0px; font-size: max(11.5px, calc(var(--u) * 13.5)); color: var(--text-secondary) }
+card-play {
+    right: 12px;
+    bottom: 12px;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.94);
+    color: black;
+    icon-size: 13px;
+    opacity: 0;
+    transform: translateY(6px) scale(0.9);
+    transition: opacity 0.16s ease, transform 0.2s smooth;
+}
+card-play:hover { opacity: 1; transform: translateY(0px) scale(1) }
+
+wide-card { width: calc(var(--u) * 372); height: calc(var(--u) * 292); border-radius: calc(var(--u) * 36); background: var(--surface); transition: transform 0.22s smooth }
+tall-card { width: calc(var(--u) * 250); height: calc(var(--u) * 312); border-radius: calc(var(--u) * 36); background: var(--surface); transition: transform 0.22s smooth }
+wide-card:hover, tall-card:hover { transform: scale(1.02) }
+wide-card:active, tall-card:active { transform: scale(0.97) }
+wide-card card-title, tall-card card-title { margin: 0px; font-size: max(15px, calc(var(--u) * 18)); font-weight: bold; line-height: 1.2 }
+wide-card card-text, tall-card card-text { font-size: max(12.5px, calc(var(--u) * 14.5)); color: rgba(255, 255, 255, 0.7) }
+
+/* songs in a list, first the three row shelves and then the table of an album or playlist */
+track { height: calc(var(--u) * 66); gap: 10px; min-width: calc(var(--u) * 320); max-width: calc(var(--u) * 480); border-radius: calc(var(--u) * 18); transition: background 0.16s ease }
+track:hover { background: rgba(255, 255, 255, 0.06) }
+track-cover { width: calc(var(--u) * 66); margin: 0px 14px 0px 0px; border-radius: calc(var(--u) * 16) }
+track-title { font-size: max(14.5px, calc(var(--u) * 17)); color: rgba(255, 255, 255, 0.92) }
+track-text { font-size: max(12px, calc(var(--u) * 14)); color: rgba(255, 255, 255, 0.5) }
+track-number { font-size: 20px; font-weight: bold; letter-spacing: -0.05; color: rgba(255, 255, 255, 0.9) }
+
+collection { layout: dissolve; gap: 0px }
+collection track {
+    height: 56px;
+    min-width: auto;
+    max-width: auto;
+    margin: 0px 0px 2px 0px;
+    padding: 0px 8px;
+    gap: 14px;
+    border-radius: 16px;
+    content: "cover title artist time more";
+}
+collection track:hover { background: rgba(255, 255, 255, 0.07) }
+collection track:playing { background: rgba(255, 255, 255, 0.08) }
+collection track:playing:hover { background: rgba(255, 255, 255, 0.13) }
+collection track:open { background: #2a2a2a; box-shadow: 0px 10px 24px rgba(0, 0, 0, 0.4); transform: scale(1.01) }
+collection track-cover { width: 42px; margin: 0px; border-radius: 11px }
+collection track-title { font-size: 14px; font-weight: bold; color: var(--text) }
+collection track-text { font-size: 13px; color: rgba(255, 255, 255, 0.62) }
+collection track-number { font-size: 12px; font-weight: normal; letter-spacing: -0.02; color: var(--text-tertiary) }
+track-head { font-size: 12.5px; color: rgba(255, 255, 255, 0.55); border: 1px solid rgba(255, 255, 255, 0.2) }
+track button.more, track button.grip { height: 28px; padding: 0px; border-radius: 14px; background: transparent; icon-size: 15px; color: rgba(255, 255, 255, 0.7) }
+track button.more:hover, track button.grip:hover { background: rgba(255, 255, 255, 0.1); color: white; transform: none }
+
+collection-title { font-size: clamp(24px, 2.4vw, 44px); font-weight: bold; letter-spacing: -0.045; line-height: 1.05 }
+collection-text { font-size: 14px; color: rgba(255, 255, 255, 0.75) }
+collection-cover { width: 172px; border-radius: 26px; background: var(--surface) }
+collection-title.artist { font-size: clamp(44px, 5vw, 84px); letter-spacing: -0.055 }
+collection-text.artist { font-size: 16px; font-weight: bold; color: rgba(255, 255, 255, 0.86) }
+collection-cover.artist { width: 124px; margin: 0px 0px 14px 0px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.18) }
+hero.artist { height: clamp(380px, 62vh, 620px) }
+
+/* what the other pages are made of */
+page-title { font-size: max(40px, calc(var(--u) * 56)); font-weight: bold; letter-spacing: -0.055 }
+page-text { margin: 4px 0px 0px 0px; font-size: 14px; color: var(--text-secondary) }
+
+chips { gap: 10px }
+chip {
+    height: 40px;
+    padding: 0px 21px;
+    border-radius: 50%;
+    background: #2a2a2a;
+    color: white;
+    font-size: 14px;
+    font-weight: bold;
+    transition: background 0.18s ease, color 0.18s ease, transform 0.2s ease;
+}
+chip:hover { background: #3a3a3a; transform: scale(1.02) }
+chip:active { transform: scale(0.95) }
+chip:selected { background: white; color: black }
+
+button {
+    height: 42px;
+    padding: 0px 18px;
+    gap: 8px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.11);
+    color: white;
+    font-size: 13.5px;
+    font-weight: bold;
+    icon-size: 14px;
+    transition: background 0.16s ease, transform 0.2s ease;
+}
+button:hover { background: rgba(255, 255, 255, 0.18); transform: scale(1.02) }
+button:active { transform: scale(0.95) }
+button.primary { background: rgba(255, 255, 255, 0.92); color: black; padding: 0px 20px }
+button.primary:hover { background: white }
+button.round { width: 42px; padding: 0px; icon-size: 17px }
+button.round.open { background: white; color: black }
+button.small { height: 31px; padding: 0px 13px; font-size: 12px; background: rgba(255, 255, 255, 0.09) }
+button.small:hover { background: rgba(255, 255, 255, 0.18) }
+button.big { height: 46px; padding: 0px 24px; font-size: 15px; icon-size: 15px }
+button.round.big { width: 46px; padding: 0px; icon-size: 17px; background: rgba(255, 255, 255, 0.86); color: black }
+button.round.big:hover { background: white }
+
+field { height: 44px; padding: 0px 16px; border-radius: 22px; background: rgba(255, 255, 255, 0.1); font-size: 14px; icon-size: 15px }
+field.big { height: 48px; padding: 0px 18px; border-radius: 24px; font-size: 15px; icon-size: 16px }
+
+tile { border-radius: 30px; background: #1f1f20; transition: background 0.18s ease, transform 0.2s ease }
+tile.artist { height: 168px; padding: 24px; gap: 10px; margin: 0px 24px 0px 0px }
+tile.artist:hover { background: #29292a }
+tile.mood { height: 88px; background: none; border-radius: 28px }
+tile.mood:hover { transform: scale(1.02) }
+tile.mood:active { transform: scale(0.97) }
+tile-title { font-size: 16px; font-weight: bold }
+tile.artist tile-title { font-size: 19px; letter-spacing: -0.03 }
+tile-text { font-size: 14px; color: var(--text-secondary) }
+tile card-cover { width: 84px; border-radius: 18px }
+
+/* the queue and the lyrics on the right, over the page once the window gets narrow */
+pane { position: docked; width: 340px; background: var(--panel) }
+pane-tab { width: 32px; height: 28px; border-radius: 50%; icon-size: 14px; color: var(--text-secondary); transition: background 0.16s ease, color 0.16s ease }
+pane-tab:hover { background: rgba(255, 255, 255, 0.08); color: white }
+pane-tab:selected { background: var(--pill-active); color: white }
+
+toast { padding: 8px 8px 8px 12px; border-radius: 50%; background: rgba(28, 28, 28, 0.97); border: 1.5px solid #4c4c4c; font-size: 13px }
+
+@media (max-width: 1120px) {
+    pane { width: 296px }
+    content { padding-right: 24px }
+}
+@media (max-width: 860px) {
+    pane { position: floating; width: 336px; box-shadow: 0px 0px 30px rgba(0, 0, 0, 0.72) }
+}
+
+/* on a phone the pages sit in one narrow column, so the numbers are its own */
+app.phone { --u: 0.74px }
+app.phone hero { height: clamp(420px, 66vh, 620px) }
+app.phone hero-dots { bottom: 40px }
+app.phone collection { layout: table; padding: 64px 0px 0px 0px }
+app.phone collection-cover { width: 116px }
+app.phone collection track { content: "cover names more" }
+app.phone tile.artist { margin: 0px 12px 0px 0px; padding: 16px }

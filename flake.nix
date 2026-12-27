@@ -64,6 +64,7 @@
             fileset = lib.fileset.unions [
               ./core
               ./native
+              ./modules
               ./LICENSE
             ];
           };
