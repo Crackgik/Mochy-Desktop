@@ -1,82 +1,174 @@
-// the docked matte left rail, compact 60px by default and expandable to 216px with labels and pinned playlists
+// the rail with the pages, the playlists and the profile, and the corner with mochy's mark, all put together from the pieces the look names
 
+use super::frame::{docked, Places};
 use super::{Shell, Tab};
 use crate::backend::CollectionId;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::pages::Opened;
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Num, States, Style, Ui};
+
 const NAV_IDS: [&str; 5] = ["nav-home", "nav-library", "nav-local", "nav-downloads", "nav-search"];
 
+// what the rail and the corner hold when a look doesn't say
+const RAIL_PIECES: &str = "home library search local downloads / playlists / settings profile";
+const CORNER_PIECES: &str = "mark toggle";
+
 pub(super) fn dragged_destination(shell: &Shell, ui: &Ui) -> Option<Id> {
-    if !shell.theme.nav_draggable() || shell.settings_ui.open || shell.full_open
-        || !NAV_IDS.iter().any(|name| ui.released_from(id(name))) {
+    if !shell.theme.nav_draggable() || shell.settings_ui.open || shell.full_open || !NAV_IDS.iter().any(|name| ui.released_from(id(name))) {
         return None;
     }
     let (x, y) = ui.input.pointer?;
     NAV_IDS.into_iter().map(id).find(|key| ui.rect(*key).is_some_and(|rect| rect.contains(x, y)))
 }
 
-use crate::pages::Opened;
-use crate::theme::{
-    bold, font, BORDER_SUBTLE, PANEL, PANEL_RADIUS, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY,
-};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+fn pieces<'s>(style: &'s Style, otherwise: &'s str) -> &'s str {
+    match style.word("content") {
+        "" => otherwise,
+        "none" => "",
+        named => named,
+    }
+}
 
-pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32) {
-    let expanded = expand_t >= 0.35;
-    let label_alpha = ((expand_t - 0.25) / 0.75).clamp(0.0, 1.0);
-    let top_pad = if shell.mac { 36.0 } else { 12.0 };
+// one page the rail leads to, with its glyph filled in while it's the open one
+fn page_of(piece: &str) -> Option<(Tab, &'static str, &'static str, [&'static str; 2])> {
+    Some(match piece {
+        "home" => (Tab::Home, "nav-home", "Home", ["home", "homeFilled"]),
+        "library" => (Tab::Library, "nav-library", "Library", ["library", "libraryFilled"]),
+        "search" => (Tab::Search, "nav-search", "Search", ["search", "searchFilled"]),
+        "local" => (Tab::Local, "nav-local", "Local", ["folder", "folderFilled"]),
+        "downloads" => (Tab::Downloads, "nav-downloads", "Downloads", ["download", "download"]),
+        _ => return None,
+    })
+}
 
-    let logo = id("corner-logo");
-    let toggle = id("corner-toggle");
-    let toggle_lit = hover(ui, toggle);
-    let toggle_press = bounce(ui, toggle, 1.0, 0.94);
-    let toggle_icon = if shell.sidebar_open { "sidebar" } else { "sidebarExpand" };
+// the glyph of the page that's open, for the bar's own way to the pages
+pub(super) fn page_glyph(tab: Tab) -> &'static str {
+    ["home", "library", "search", "local", "downloads"].iter().filter_map(|piece| page_of(piece)).find(|page| page.0 == tab).map_or("home", |page| page.3[1])
+}
 
-    let logo_el = row()
-        .id(logo)
-        .h(32.0)
-        .gap(8.0)
-        .px(if expanded { 6.0 } else { 0.0 })
-        .align_center()
-        .justify_center()
-        .child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.94)))
-        .child_if(label_alpha > 0.02, || text("Mochy", bold(15.0, TEXT).lines(1)).opacity(label_alpha));
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, places: &Places) {
+    let style = &places.styles.rail;
+    let docked = docked(style);
+    // with no button of its own in the look, the mark is what opens and closes the rail
+    shell.mark_toggles = true;
+    shell.mark = None;
+    // a look can hide its floating rail by fading it out, and then there's nothing to draw or to click
+    let shown = !style.hidden() && (docked || (style.num(Num::Opacity, 1.0) > 0.001 && places.rail.w > 1.0));
+    if shown {
+        let rail = build(shell, ui, scene.scale(), style, places.rail);
+        ui.render(scene, text_system, rail, places.rail);
+    }
+    if !(docked && pieces(style, RAIL_PIECES).contains("mark")) {
+        corner(shell, ui, scene, text_system, places);
+    }
+}
 
-    let toggle_el = row()
-        .id(toggle)
-        .size(32.0, 32.0)
-        .radius(8.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(toggle_lit))
-        .scale(toggle_press)
-        .child(icon(toggle_icon, 16.0, TEXT_SECONDARY.lerp(TEXT, toggle_lit)));
+fn build<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, style: &Style, rect: Rect) -> El<'a> {
+    let glass = shell.theme.paint_glass(super::module_theme::accent(shell, ""), false);
+    let mut rail = col().w_full().h_full().styled(style).w(rect.w).h(rect.h).margin(0.0, 0.0, 0.0, 0.0).clip();
+    if let Some(gradient) = style.gradient(shell.page_tint) {
+        rail = rail.gradient(gradient);
+    }
+    if let Some(glass) = glass {
+        rail = rail.bg(Color::TRANSPARENT).child(paint(move |p, rect| glass(p.scene, rect)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    }
+    // the open page's item as it was drawn last frame, for looks with a shader of their own behind it
+    let selected = NAV_IDS.into_iter().map(id).zip([Tab::Home, Tab::Library, Tab::Local, Tab::Downloads, Tab::Search]).find(|(_, tab)| *tab == shell.tab);
+    if let Some(item) = selected.and_then(|(me, _)| ui.rect(me)) {
+        rail = rail.child_opt(shell.theme.bar(item.translate(-rect.x, -rect.y)));
+    }
+    let content = pieces(style, RAIL_PIECES).to_string();
+    for (at, group) in content.split('/').enumerate() {
+        if at > 0 {
+            let line = ui.style(Some(style), "rail-line", None, States::NONE);
+            rail = rail.child(div().no_shrink().styled(&line));
+        }
+        rail = rail.child(self::group(shell, ui, scale, style, group));
+    }
+    rail
+}
 
-    let header = if expanded {
-        row().w_full().justify_between().align_center().child(logo_el).child(toggle_el)
-    } else {
-        col().w_full().align_center().gap(6.0).child(logo_el).child(toggle_el)
+// the pieces between two lines, and the one with the playlists scrolls and takes the room that's left
+fn group<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, rail: &Style, names: &str) -> El<'a> {
+    let long = names.split_whitespace().any(|name| name == "playlists");
+    if names.split_whitespace().any(|name| name == "mark") {
+        let style = ui.style(Some(rail), "rail-corner", None, States::NONE);
+        return corner_pieces(shell, ui, &style, names);
+    }
+    let style = ui.style(Some(rail), if long { "rail-list" } else { "rail-nav" }, None, States::NONE);
+    let mut group = col().w_full().no_shrink().styled(&style);
+    if long {
+        group = group.scroll_y(id("rail-scroll")).no_scrollbar().grow(1.0).min_h(0.0);
+    }
+    for name in names.split_whitespace() {
+        if name == "playlists" {
+            group = group.children(playlists(shell, ui, scale, &style));
+        } else {
+            group = group.child_opt(piece(shell, ui, &style, name));
+        }
+    }
+    group
+}
+
+fn piece<'a>(shell: &mut Shell, ui: &mut Ui, inside: &Style, name: &str) -> Option<El<'a>> {
+    if let Some((tab, me, label, glyphs)) = page_of(name) {
+        let me = id(me);
+        let selected = shell.tab == tab;
+        let pose = shell.theme.nav_pose(ui, me, selected, super::settings_prefs::animations_enabled(&shell.settings));
+        // dragging along the rail lights the item it would let go on
+        let target = shell.theme.nav_draggable() && ui.hovered(me) && NAV_IDS.iter().any(|key| ui.dragging(id(key)));
+        let style = ui.style(Some(inside), "rail-item", Some(me), States::SELECTED.when(selected || target));
+        let glyph = style.icon(glyphs[selected as usize], 17.0).scale(pose.scale).offset(pose.x, pose.y).opacity(pose.opacity);
+        return Some(labelled(ui, &style, me, glyph, crate::i18n::tr_str(label).to_string()));
+    }
+    match name {
+        "liked" => Some(liked(ui, inside)),
+        "new" => Some(new_playlist(ui, inside)),
+        "settings" => {
+            let me = id("rail-settings");
+            let style = ui.style(Some(inside), "rail-item", Some(me), States::SELECTED.when(shell.settings_ui.open));
+            let glyph = style.icon("settings", 16.0);
+            Some(labelled(ui, &style, me, glyph, crate::i18n::tr_str("Settings").to_string()))
+        }
+        "toggle" => {
+            shell.mark_toggles = false;
+            let me = id("rail-toggle");
+            let style = ui.styled(Some(inside), "rail-item", "toggle", Some(me), States::NONE);
+            let glyph = style.icon(toggle_glyph(shell), 17.0);
+            Some(labelled(ui, &style, me, glyph, crate::i18n::tr_str("Hide menu").to_string()))
+        }
+        "profile" => Some(profile(shell, ui, inside)),
+        _ => None,
+    }
+}
+
+// an item with its picture in the middle, and its name beside it in looks that show names
+fn labelled<'a>(ui: &mut Ui, style: &Style, me: Id, face: El<'a>, name: String) -> El<'a> {
+    let words = ui.style(Some(style), "rail-name", Some(crate::ui::sub(me, 0x90)), States::NONE);
+    let item = row().id(me).no_shrink().align_center().styled(style);
+    if words.hidden() {
+        return item.justify_center().child(face);
+    }
+    item.child(face.no_shrink()).child(text_raw(name, words.text().lines(1)).styled(&words).grow(1.0).min_w(0.0))
+}
+
+fn profile<'a>(shell: &Shell, ui: &mut Ui, inside: &Style) -> El<'a> {
+    let me = id("rail-profile");
+    let style = ui.style(Some(inside), "rail-item", Some(me), States::NONE);
+    let face = ui.style(Some(&style), "rail-profile", None, States::NONE);
+    let size = face.num(Num::Width, 30.0);
+    let avatar = match shell.profiles.avatar_tex {
+        Some(tex) => div().size(size, size).radius(size * 0.5).clip().child(image(tex).w_full().h_full().radius(size * 0.5)),
+        None => row().center().styled(&face).size(size, size).radius(size * 0.5).child(icon("profile", size * 0.5, face.color())),
     };
+    let name = super::settings_prefs::profile_name(&shell.settings);
+    let name = if name.is_empty() { crate::i18n::tr_str("Profile").to_string() } else { name };
+    labelled(ui, &style, me, avatar, name)
+}
 
-    let nav = col()
-        .w_full()
-        .gap(4.0)
-        .child(nav_row(shell, ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-downloads"), "Downloads", "download", shell.tab == Tab::Downloads, expanded, label_alpha));
-
-    let mut playlists = col()
-        .scroll_y(id("rail-scroll"))
-        .no_scrollbar()
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .gap(4.0)
-        .pad(2.0, 0.0, 2.0, 0.0)
-        .child(liked_button(ui, expanded, label_alpha));
-
+// liked songs, your playlists with the device playlists you put among them, then a new one
+fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, inside: &Style) -> Vec<El<'a>> {
+    let mut rows = vec![liked(ui, inside)];
     let showing = shell.route.as_ref().and_then(|r| match &r.opened.id {
         CollectionId::Playlist(id) => Some(id.clone()),
         _ => None,
@@ -85,141 +177,92 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     for (i, entry) in rail_playlists(shell).into_iter().enumerate() {
         let me = id_at("rail-playlist", i);
         if ui.clicked(me) {
-            to_open = Some(Opened {
-                id: CollectionId::Playlist(entry.id.clone()),
-                title: entry.name.clone(),
-                cover: entry.art.clone(),
-            });
+            to_open = Some(Opened { id: CollectionId::Playlist(entry.id.clone()), title: entry.name.clone(), cover: entry.art.clone() });
         }
         if ui.context_clicked(me) {
             super::sheet::open_item(shell, crate::pages::library::playlist_item(&entry.id, &entry.name), me, None);
         }
-        let art = entry.art.as_deref().and_then(|u| shell.covers(scene.scale()).get(u, 34.0, 34.0));
-        playlists = playlists.child(playlist_button(ui, me, &entry, art, showing.as_deref() == Some(entry.id.as_str()), expanded, label_alpha));
+        let open = showing.as_deref() == Some(entry.id.as_str());
+        let row = ui.styled(Some(inside), "rail-item", "playlist", Some(me), States::SELECTED.when(open));
+        let cover = ui.style(Some(&row), "rail-cover", None, States::SELECTED.when(open));
+        let size = cover.num(Num::Width, 32.0);
+        let face = match entry.art.as_deref().and_then(|u| shell.covers(scale).get(u, size, size)) {
+            Some(art) => image(art).styled(&cover),
+            None => {
+                let letter: String = entry.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+                row_box(&cover).child(text(letter, cover.text()))
+            }
+        };
+        rows.push(labelled(ui, &row, me, face.no_shrink(), entry.name));
     }
-    let playlists = playlists.child(new_button(ui, expanded, label_alpha));
+    rows.push(new_playlist(ui, inside));
     if let Some(opened) = to_open {
         shell.open(opened, None);
     }
+    rows
+}
 
-    let gear = id("rail-settings");
-    let gear_lit = hover(ui, gear);
-    let gear_press = bounce(ui, gear, 1.0, 0.95);
-    let gear_on = shell.settings_ui.open;
-    let gear_btn = footer_row(
-        gear,
-        expanded,
-        label_alpha,
-        if gear_on { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(gear_lit) },
-        gear_press,
-        icon("settings", 16.0, if gear_on { TEXT } else { TEXT_SECONDARY.lerp(TEXT, gear_lit) }),
-        "Settings",
-        if gear_on { TEXT } else { TEXT_SECONDARY.lerp(TEXT, gear_lit) },
-    );
+fn row_box<'a>(style: &Style) -> El<'a> {
+    row().center().no_shrink().styled(style)
+}
 
-    let profile = id("rail-profile");
-    let profile_lit = hover(ui, profile);
-    let profile_press = bounce(ui, profile, 1.0, 0.95);
-    let profile_name = super::settings_prefs::profile_name(&shell.settings);
-    let profile_label = if profile_name.is_empty() { "Profile".to_string() } else { profile_name };
-    let avatar = match shell.profiles.avatar_tex {
-        Some(tex) => image(tex).size(26.0, 26.0).radius(13.0),
-        None => row()
-            .size(26.0, 26.0)
-            .radius(13.0)
-            .center()
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("profile", 13.0, TEXT)),
-    };
-    let profile_btn = row()
-        .id(profile)
-        .w_full()
-        .h(36.0)
-        .px(if expanded { 9.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(profile_lit))
-        .scale(profile_press)
-        .child(avatar)
-        .child_if(expanded, || text_raw(profile_label, font(13.0, TEXT_SECONDARY.lerp(TEXT, profile_lit)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha));
+fn liked<'a>(ui: &mut Ui, inside: &Style) -> El<'a> {
+    badge(ui, inside, "rail-liked", "liked", "heartFilled", "Liked songs")
+}
 
-    let footer = col().w_full().gap(4.0).child(gear_btn).child(profile_btn);
+fn new_playlist<'a>(ui: &mut Ui, inside: &Style) -> El<'a> {
+    badge(ui, inside, "rail-new", "new", "plus", "New playlist")
+}
 
-    let glass = shell.theme.paint_glass(super::module_theme::accent(shell, ""), false);
-    let mut rail = col()
-        .w_full()
-        .h_full()
-        .pad(top_pad, 8.0, 10.0, 8.0)
-        .radius(PANEL_RADIUS)
-        .bg(if glass.is_some() { Color::TRANSPARENT } else { PANEL })
-        .stroke(1.0, BORDER_SUBTLE)
-        .clip();
-    if let Some(glass) = glass {
-        rail = rail.child(paint(move |p, rect| glass(p.scene, rect)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+// a glyph on a cover shaped tile, for the two rows that aren't playlists
+fn badge<'a>(ui: &mut Ui, inside: &Style, me: &str, class: &'static str, glyph: &'static str, name: &'static str) -> El<'a> {
+    let me = id(me);
+    let row = ui.styled(Some(inside), "rail-item", class, Some(me), States::NONE);
+    let cover = ui.styled(Some(&row), "rail-cover", class, None, States::NONE);
+    let face = row_box(&cover).child(cover.icon(glyph, 15.0));
+    labelled(ui, &row, me, face, crate::i18n::tr_str(name).to_string())
+}
+
+// the mark and the button that shows the rail, which sit over the page wherever the look puts them
+fn corner(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, places: &Places) {
+    let style = ui.part("rail-corner", Some(id("rail-corner")), States::NONE);
+    if style.hidden() {
+        return;
     }
-    let selected = [Tab::Home, Tab::Search, Tab::Library, Tab::Local, Tab::Downloads].iter().position(|tab| *tab == shell.tab);
-    let nav_top = top_pad + if expanded { 32.0 } else { 70.0 } + 21.0;
-    if let Some(bar) = selected.and_then(|index| shell.theme.bar(index, nav_top)) {
-        rail = rail.child(bar);
+    let names = pieces(&style, CORNER_PIECES).to_string();
+    let corner = corner_pieces(shell, ui, &style, &names);
+    let room = Rect::new(style.num(Num::Left, 10.0), style.num(Num::Top, 12.0), style.num(Num::Width, 52.0), (places.main.h - 24.0).max(0.0));
+    ui.render(scene, text_system, col().w_full().child(corner), room);
+}
+
+fn corner_pieces<'a>(shell: &mut Shell, ui: &mut Ui, style: &Style, names: &str) -> El<'a> {
+    let mut corner = col().w_full().no_shrink().styled(style);
+    for name in names.split_whitespace() {
+        match name {
+            "mark" => {
+                let me = id("corner-logo");
+                let mark = ui.style(Some(style), "rail-mark", Some(me), States::NONE);
+                shell.mark = Some(super::launch::Mark { size: mark.num(Num::IconSize, 26.0), color: mark.color() });
+                let seen = if shell.mark_is_flying() { 0.0 } else { 1.0 };
+                corner = corner.child(row().id(me).center().no_shrink().styled(&mark).child(mark.icon("mochy", 26.0).opacity(seen)));
+            }
+            "toggle" => {
+                let me = id("corner-toggle");
+                let toggle = ui.style(Some(style), "rail-toggle", Some(me), States::NONE);
+                if toggle.hidden() {
+                    continue;
+                }
+                shell.mark_toggles = false;
+                corner = corner.child(row().id(me).center().no_shrink().styled(&toggle).child(toggle.icon(toggle_glyph(shell), 17.0)));
+            }
+            _ => {}
+        }
     }
-    let rail = rail.child(header)
-        .child(divider())
-        .child(nav)
-        .child(divider())
-        .child(playlists)
-        .child(divider())
-        .child(footer);
-    ui.render(scene, text_system, rail, rect);
+    corner
 }
 
-#[allow(clippy::too_many_arguments)]
-fn nav_row<'a>(shell: &Shell, ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, expanded: bool, label_alpha: f32) -> El<'a> {
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let pose = shell.theme.nav_pose(ui, me, selected, super::settings_prefs::animations_enabled(&shell.settings));
-    let target = shell.theme.nav_draggable() && ui.hovered(me) && NAV_IDS.iter().any(|key| ui.dragging(id(key)));
-    let bg = if target || selected { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
-    let fg = if selected { TEXT } else { TEXT_SECONDARY.lerp(TEXT, h) };
-    row()
-        .id(me)
-        .w_full()
-        .h(36.0)
-        .px(if expanded { 10.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(bg)
-        .scale(press)
-        .child(row().size(20.0, 20.0).center().no_shrink().child(icon(glyph, 17.0, fg).scale(pose.scale).offset(pose.x, pose.y).opacity(pose.opacity)))
-        .child_if(expanded, || text(label, bold(13.0, fg).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn footer_row<'a>(me: Id, expanded: bool, label_alpha: f32, bg: Color, scale: f32, glyph: El<'a>, label: &'static str, fg: Color) -> El<'a> {
-    row()
-        .id(me)
-        .w_full()
-        .h(36.0)
-        .px(if expanded { 10.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(bg)
-        .scale(scale)
-        .child(row().size(20.0, 20.0).center().no_shrink().child(glyph))
-        .child_if(expanded, || text(label, font(13.0, fg).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-fn divider<'a>() -> El<'a> {
-    div().w_full().h(1.0).no_shrink().margin(10.0, 0.0, 10.0, 0.0).bg(BORDER_SUBTLE)
+fn toggle_glyph(shell: &Shell) -> &'static str {
+    if shell.sidebar_open { "sidebar" } else { "sidebarExpand" }
 }
 
 // one playlist in the rail, its cover or a picked picture, else its first letter
@@ -235,102 +278,9 @@ fn rail_playlists(shell: &Shell) -> Vec<RailPlaylist> {
     let kept = snap.device_playlists.iter().filter(|p| p.in_my_playlists);
     mine.chain(kept)
         .map(|p| {
-            // a picked picture is a path on disk; a drawn style key has no picture, so the songs' covers stand in
-            let picked = p.cover.as_deref().filter(|c| std::path::Path::new(c).is_absolute()).map(str::to_string);
-            RailPlaylist {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                art: picked.or_else(|| p.covers.first().cloned()),
-            }
+            // a picked picture is a path on disk or a link when it was imported, and a drawn style has none so the songs' covers stand in
+            let picked = p.cover.as_deref().filter(|c| std::path::Path::new(c).is_absolute() || c.starts_with("https://")).map(str::to_string);
+            RailPlaylist { id: p.id.clone(), name: p.name.clone(), art: picked.or_else(|| p.covers.first().cloned()) }
         })
         .collect()
-}
-
-fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate::gfx::ImageId>, open: bool, expanded: bool, label_alpha: f32) -> El<'a> {
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let face = match art {
-        Some(img) => image(img).size(34.0, 34.0).radius(8.0),
-        None => {
-            let letter: String = p.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-            row()
-                .size(34.0, 34.0)
-                .radius(8.0)
-                .center()
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(text(letter, bold(13.0, Color::WHITE.with_alpha(0.84))))
-        }
-    };
-    let face = face.stroke(if open { 1.5 } else { 0.0 }, if open { Color::WHITE.with_alpha(0.75) } else { Color::TRANSPARENT });
-    row()
-        .id(me)
-        .w_full()
-        .h(42.0)
-        .px(if expanded { 5.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(if open { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) })
-        .scale(press)
-        .child(face)
-        .child_if(expanded, || text_raw(p.name.clone(), font(13.0, if open { TEXT } else { TEXT_SECONDARY.lerp(TEXT, h) }).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-fn liked_button<'a>(ui: &mut Ui, expanded: bool, label_alpha: f32) -> El<'a> {
-    let me = id("rail-liked");
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let badge = row()
-        .size(34.0, 34.0)
-        .radius(8.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("heartFilled", 15.0, TEXT));
-    row()
-        .id(me)
-        .w_full()
-        .h(42.0)
-        .px(if expanded { 5.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(badge)
-        .child_if(expanded, || text("Liked songs", font(13.0, TEXT_SECONDARY.lerp(TEXT, h)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-fn new_button<'a>(ui: &mut Ui, expanded: bool, label_alpha: f32) -> El<'a> {
-    let me = id("rail-new");
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let plus_box = row()
-        .size(34.0, 34.0)
-        .radius(8.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("plus", 15.0, TEXT_SECONDARY.lerp(TEXT, h)));
-    row()
-        .id(me)
-        .w_full()
-        .h(42.0)
-        .px(if expanded { 5.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(plus_box)
-        .child_if(expanded, || text("New playlist", font(13.0, TEXT_TERTIARY.lerp(TEXT, h)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
 }
