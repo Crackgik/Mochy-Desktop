@@ -27,7 +27,7 @@ pub(super) struct Theme {
 
 impl Theme {
     pub fn sync(&mut self, list: &[Module], gpu: &Gpu, renderer: &mut Renderer) {
-        let active = list.iter().rev().find(|m| m.enabled && m.theme.is_some());
+        let active = list.iter().rev().find(|m| m.enabled && m.theme.as_ref().is_some_and(has_phone_parts));
         if self.module.as_ref().and_then(|m| m.dir.as_ref()) != active.and_then(|m| m.dir.as_ref()) {
             self.shaders.clear();
             self.images.clear();
@@ -298,14 +298,14 @@ impl Theme {
         })
     }
 
-    pub fn bar(&self, selected: usize, nav_top: f32) -> Option<El<'static>> {
+    // the rail's own shader with its bright patch over the open page's item, which is given as it sits in the rail
+    pub fn bar(&self, item: Rect) -> Option<El<'static>> {
         let bar = &self.manifest()["bar"];
         let effect = self.effect(bar)?;
         Some(paint(move |p, rect| {
             let scale = p.scene.scale();
-            let top = (nav_top + 40.0 * selected as f32) * scale;
             let effect = size(effect, p.scene, rect)
-                .float4("pill", 8.0 * scale, top, (rect.w - 8.0) * scale, top + 36.0 * scale)
+                .float4("pill", item.x * scale, item.y * scale, item.right() * scale, item.bottom() * scale)
                 .float("pillShown", 1.0);
             p.scene.shader(rect, effect);
         }).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
@@ -354,6 +354,11 @@ impl Theme {
         }
         self.effect(lyrics_node(&self.manifest()["player"])?).map(|effect| effect.float("time", time))
     }
+}
+
+// a look that's only a stylesheet has nothing for this file to do
+fn has_phone_parts(theme: &Value) -> bool {
+    theme.as_object().is_some_and(|parts| parts.keys().any(|key| key != "look"))
 }
 
 fn has_motion(value: &Value) -> bool {

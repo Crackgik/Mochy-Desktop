@@ -133,14 +133,14 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, module: &Module) -> El<
             .size(bounds.w, bounds.h).radius(11.0).stroke(1.0, tint).bg(Color::hex(0x212634))
             .center().gap(6.0)
             .child(icon(symbol, 17.0, tint))
-            .child(text(label, bold(11.0, TEXT).lines(1)))
+            .child(text(label, bold(11.0, *TEXT).lines(1)))
             .child(div().id(id_at("theme-layout-resize", index)).absolute(None, Some(0.0), Some(0.0), None)
                 .size(18.0, 18.0).radius(4.0).bg(tint)));
     }
     shell.modules.editor = Some(editor);
     col().w_full().gap(12.0)
-        .child(text("Player layout", bold(25.0, TEXT)))
-        .child(text("Drag a block to move it. Drag its lower-right handle to resize it.", font(13.0, TEXT_SECONDARY)))
+        .child(text("Player layout", bold(25.0, *TEXT)))
+        .child(text("Drag a block to move it. Drag its lower-right handle to resize it.", font(13.0, *TEXT_SECONDARY)))
         .child(preview)
         .child(row().gap(8.0).child(action_pill(ui, reset, "Reset layout", false, false))
             .child(action_pill(ui, save, "Save layout", false, dirty)))
