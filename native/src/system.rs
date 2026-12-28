@@ -5,6 +5,39 @@ use std::path::PathBuf;
 // a phone, where there's no window to drag, resize or put in fullscreen
 pub(crate) const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
+// starts mochy again, waiting for this copy to close first, so the caller only has to quit
+pub(crate) fn reopen(extra: &[&str]) -> std::io::Result<()> {
+    open_copy(&std::env::current_exe()?, extra).map(|_| ())
+}
+
+// the same for a copy of mochy somewhere else
+pub(crate) fn open_copy(program: &std::path::Path, extra: &[&str]) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(program).arg("--wait-instance").args(extra).spawn()
+}
+
+// a web page or a folder, in whatever the computer opens those with
+pub(crate) fn open_outside(target: &str) {
+    let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    start(program, &[target]);
+}
+
+// a text file, in an editor instead of whatever app claimed that kind of file
+pub(crate) fn open_text(file: &str) {
+    match () {
+        _ if cfg!(target_os = "macos") => start("open", &["-t", file]),
+        _ if cfg!(windows) => start("notepad", &[file]),
+        _ => start("xdg-open", &[file]),
+    }
+}
+
+fn start(program: &str, words: &[&str]) {
+    // the program is waited for on its own thread, so it doesn't stay around as a dead process
+    match std::process::Command::new(program).args(words).spawn() {
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(error) => crate::diag::log(&format!("Couldn't start {program}: {error}")),
+    }
+}
+
 // a file to open, from the system's picker
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) async fn pick_file(title: &str, kind: &str, extensions: &[&str]) -> Option<PathBuf> {
