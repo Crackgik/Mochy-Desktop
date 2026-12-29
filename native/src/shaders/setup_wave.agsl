@@ -1,0 +1,19 @@
+// the gray panel's soft wavy edge on the profile page, always rolling down it and breathing a little
+uniform float unit;
+uniform float time;
+uniform float middle;
+uniform float3 paint;
+
+half4 main(float2 p) {
+    float2 q = p / unit;
+    // round hills one after another, with a slower one under them so no two are quite the same
+    float turn = q.y * 0.0322 - time * 0.95;
+    float slow = q.y * 0.0118 + time * 0.55;
+    float swell = 21.0 + 3.0 * sin(time * 0.8 + q.y * 0.004);
+    float edge = middle + swell * sin(turn) + 5.0 * sin(slow);
+    // measured across the edge instead of sideways, so it's equally soft on the steep parts
+    float slope = swell * 0.0322 * cos(turn) + 0.059 * cos(slow);
+    float inside = (q.x - edge) / sqrt(1.0 + slope * slope);
+    float a = clamp(inside * unit + 0.5, 0.0, 1.0);
+    return half4(paint * a, a);
+}

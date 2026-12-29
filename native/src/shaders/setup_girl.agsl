@@ -1,0 +1,61 @@
+// bends one cut-out part of the setup girl, every part shares the same picture space so the joins stay closed
+uniform shader art;
+uniform float2 size;
+uniform float4 quad;
+uniform float4 box;
+uniform float time;
+uniform float breath;
+uniform float cloth;
+uniform float2 arm;
+uniform float4 head;
+uniform float2 follow;
+uniform float2 hair;
+uniform float4 squash;
+
+float2 spin(float2 p, float2 about, float a) {
+    float2 d = p - about;
+    float c = cos(a);
+    float s = sin(a);
+    return about + float2(d.x * c + d.y * s, d.y * c - d.x * s);
+}
+
+half4 main(float2 p) {
+    float2 q = quad.xy + p / size * quad.zw;
+
+    // how much this pixel goes with the head instead of the chest, the neck blends from one to the other
+    float up = mix(follow.x, 1.0 - smoothstep(780.0, 975.0, q.y), follow.y);
+    float2 h = spin(q - head.zw, float2(815.0, 905.0), head.x);
+
+    // the chest lifts and widens with each breath and the hips stay put
+    float rise = 1.0 - smoothstep(1000.0, 1950.0, q.y);
+    float chest = smoothstep(960.0, 1250.0, q.y) * (1.0 - smoothstep(1400.0, 1900.0, q.y));
+    float2 b = float2(830.0 + (q.x - 830.0) * (1.0 - breath * 0.0011 * chest), q.y + breath * rise);
+    float2 s = mix(b, h, up);
+
+    // hair tips trail behind the head and never quite move together
+    float tip = smoothstep(420.0, 930.0, q.y);
+    s -= hair * tip * tip;
+    s.x -= head.y * tip * sin(q.x * 0.016 + q.y * 0.006 - time * 2.1);
+
+    // loose cloth ripples toward the sleeves and hem, and holds still at the collar
+    float left = 1.0 - smoothstep(60.0, 330.0, distance(q, float2(500.0, 1290.0)));
+    float right = 1.0 - smoothstep(80.0, 400.0, distance(q, float2(1270.0, 1330.0)));
+    float hem = smoothstep(1300.0, 1800.0, q.y);
+    float loose = cloth * clamp(max(max(left * 0.55, right), hem), 0.0, 1.0);
+    s += loose * float2(sin(q.y * 0.011 - q.x * 0.004 - time * 1.9), 0.55 * sin(q.x * 0.013 + q.y * 0.005 - time * 2.4));
+
+    // the forearm bends from the elbow and the hand bends a little more from the wrist
+    float along = dot(q - float2(480.0, 1660.0), float2(-0.183, -0.983));
+    s = spin(s, float2(480.0, 1660.0), arm.x * smoothstep(150.0, 540.0, along));
+    s = spin(s, float2(387.0, 1165.0), arm.y * smoothstep(440.0, 640.0, along));
+
+    // eyes and mouth close toward a slanted line
+    float slant = squash.y + (s.x - squash.x) * squash.z;
+    s.y = slant + (s.y - slant) / squash.w;
+
+    float2 at = (s - box.xy) / box.zw;
+    if (at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0) {
+        return half4(0.0);
+    }
+    return art.eval(at * size);
+}

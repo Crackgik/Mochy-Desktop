@@ -1,0 +1,42 @@
+// the setup window's backdrop, a dark dot grid with a blue circle and then a dark one opening up from behind her
+uniform float unit;
+uniform float time;
+uniform float2 centre;
+uniform float2 lamp;
+uniform float2 rings;
+uniform float glow;
+uniform float3 tint;
+
+float hash(float2 p) {
+    float3 a = fract(float3(p.x, p.y, p.x) * 0.1031);
+    a += dot(a, a.yzx + 33.33);
+    return fract((a.x + a.y) * a.z);
+}
+
+half4 main(float2 p) {
+    float2 q = p / unit;
+    float d = distance(q, centre);
+    float soft = 1.2 / unit;
+
+    // one dot every 24 units like the mocks, breathing in a slow diagonal wave
+    float2 cell = mod(q, 24.0) - 12.0;
+    float dots = 1.0 - smoothstep(1.7 - soft * 0.5, 1.7 + soft * 0.5, length(cell));
+    float wave = 0.5 + 0.5 * sin(q.x * 0.0042 + q.y * 0.003 - time * 0.9);
+
+    // the grid lights up just behind the dark circle's edge, then settles
+    float lit = rings.y > 1.0 ? exp(-max(rings.y - d, 0.0) / 150.0) * (1.0 - smoothstep(900.0, 2300.0, rings.y)) : 0.0;
+    float3 dark = float3(0.039) + dots * (float3(0.034 + 0.018 * wave) + lit * 0.42 * tint);
+
+    // before she shows up there's a faint light behind the logo
+    float away = distance(q, lamp);
+    float halo = glow * exp(-away * away / 90000.0);
+    float3 first = float3(0.039) + dots * (0.034 + 0.018 * wave + halo * 0.10) + halo * 0.055 * tint;
+
+    float blue = 1.0 - smoothstep(rings.x - soft, rings.x + soft, d);
+    float over = 1.0 - smoothstep(rings.y - soft, rings.y + soft, d);
+    float3 paint = tint * (0.93 + 0.07 * smoothstep(0.0, 900.0, d));
+    float3 c = mix(mix(first, paint, blue), dark, over);
+    // a pinch of noise in each colour on its own, so the faint light shows no steps or tinted rings
+    c += (float3(hash(p), hash(p + 17.0), hash(p + 41.0)) - 0.5) / 255.0;
+    return half4(c, 1.0);
+}

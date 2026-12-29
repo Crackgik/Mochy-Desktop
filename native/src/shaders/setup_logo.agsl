@@ -1,0 +1,26 @@
+// the loading logo in brushed silver, with a band of light that keeps sliding across it
+uniform shader art;
+uniform float2 size;
+uniform float time;
+uniform float shown;
+uniform float3 tint;
+// the plain colour it turns into on its way to the corner
+uniform float settled;
+uniform float4 rest;
+
+half4 main(float2 p) {
+    float2 q = p / size;
+    float mask = art.eval(p).a;
+    float slope = q.x * 0.8 + q.y * 0.6;
+    float3 metal = mix(float3(0.80), float3(0.42), smoothstep(0.1, 1.25, slope));
+    // the light crosses in about a second and rests before the next pass
+    float at = fract(time / 1.9) * 2.6 - 0.6;
+    float near = (slope - at) / 0.30;
+    float band = exp(-near * near);
+    float behind = exp(-pow((slope - at + 0.26) / 0.34, 2.0));
+    float3 c = mix(metal, tint, behind * 0.75);
+    c = mix(c, float3(1.0), band);
+    float a = mask * shown;
+    float plain = mask * rest.a;
+    return half4(mix(float4(c * a, a), float4(rest.rgb * plain, plain), settled));
+}
