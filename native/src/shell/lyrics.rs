@@ -16,15 +16,6 @@ use std::rc::Rc;
 
 // lines this far from the sung one animate one by one, and further out they share one blur layer per side
 const NEAR: i32 = 2;
-const MAX_NEAR_BLUR: f32 = 1.15;
-const MAX_FAR_BLUR: f32 = 2.4;
-
-fn inactive_blurs(blur_step: f32, enabled: bool) -> (f32, f32) {
-    if !enabled {
-        return (0.0, 0.0);
-    }
-    ((blur_step * 0.5).min(MAX_NEAR_BLUR), blur_step.min(MAX_FAR_BLUR))
-}
 
 // after someone scrolls the lyrics themselves, they're left alone and kept sharp for this long (IdleRecenterDelayMs)
 const HANDS_OFF: f32 = 3.5;
@@ -193,7 +184,7 @@ pub(crate) fn follow(ui: &mut Ui, look: &LyricsLook, state: &LyricsState, sung: 
 // now is the smoothed playhead in seconds, so the sweep moves every frame instead of stepping with the audio
 pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>, look: &LyricsLook, now: f64) -> El<'a> {
     let (t, r, b, l) = look.pad;
-    let note = |words: &'static str| col().grow(1.0).pad(t, r, b, l).child(text(words, font(look.size * 0.6, TEXT_SECONDARY).line_height(1.4)));
+    let note = |words: &'static str| col().grow(1.0).pad(t, r, b, l).child(text(words, font(look.size * 0.6, *TEXT_SECONDARY).line_height(1.4)));
     let found = match state {
         LyricsState::Nothing => return note("Pick a song to see its lyrics here."),
         LyricsState::Finding => return note("Finding the lyrics..."),
@@ -246,7 +237,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
     // while the user manually scrolls, hold every line sharp so they can read anywhere in the song
     let hold_sharp = ui.scrolled_recently(look.view, HANDS_OFF);
     let blur_on = look.blur_enabled && !hold_sharp;
-    let (near_blur, far_blur) = inactive_blurs(look.blur_step, blur_on);
+    let far_blur = if blur_on { look.blur_step * 2.4 } else { 0.0 };
     let anim_dur = |d: f32| if look.animations { d } else { 0.0 };
     let dt = ui.dt().clamp(0.0, 0.064);
 
@@ -288,8 +279,8 @@ pub(crate) fn view<'a>(ui: &mut Ui, state: &'a LyricsState, sung: Option<usize>,
         // the phone's resting targets, scale and alpha run 600ms and blur 350ms, all on FastOutSlowIn
         let (target_alpha, target_scale, target_blur) = match d {
             0 => (1.0, ACTIVE_SCALE, 0.0),
-            1 => (UPCOMING_ALPHA, UPCOMING_SCALE, near_blur),
-            -1 => (PAST_ALPHA, PAST_SCALE, near_blur),
+            1 => (UPCOMING_ALPHA, UPCOMING_SCALE, if blur_on { look.blur_step } else { 0.0 }),
+            -1 => (PAST_ALPHA, PAST_SCALE, if blur_on { look.blur_step } else { 0.0 }),
             _ if d < 0 => (PAST_ALPHA, PAST_SCALE, far_blur),
             _ => (RESTING_ALPHA, DEFAULT_SCALE, far_blur),
         };
@@ -434,7 +425,7 @@ fn right_to_left(lines: &[&LyricLine]) -> bool {
 }
 
 fn credit<'a>(provider: &'a str) -> El<'a> {
-    text(crate::i18n::tr(format!("Lyrics from {provider}").into()), font(12.0, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0)
+    text(crate::i18n::tr(format!("Lyrics from {provider}").into()), font(12.0, *TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0)
 }
 
 // a line's side comes from the lyrics like the phone's alignmentFor, first voice left, a duet's second voice right, everyone in the middle, and right to left songs swap sides
@@ -907,18 +898,4 @@ pub(crate) fn fake_word_timing(state: &mut LyricsState) {
         line.end = Some(end);
     }
     found.sync_raw = 3;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inactive_lyrics_blur_respects_crisp_cap() {
-        let (near, far) = inactive_blurs(10.0, true);
-        assert!(near <= MAX_NEAR_BLUR);
-        assert!(far <= 3.5);
-        assert_eq!(far, MAX_FAR_BLUR);
-        assert_eq!(inactive_blurs(10.0, false), (0.0, 0.0));
-    }
 }

@@ -9,7 +9,7 @@ use crate::ui::{col, id, sub, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
 // the card's rounded corners, its share of the room left of the lyrics, and how much of the window's height it may take
-const RADIUS: f32 = 16.0;
+const RADIUS: f32 = 12.0;
 const SIDE_FRAC: f32 = 0.6;
 const HEIGHT_FRAC: f32 = 0.5;
 
@@ -20,7 +20,7 @@ const TRANSPORT_H: f32 = 66.0;
 const MARGIN: f32 = 22.0;
 
 // a little shade over the whole wash, since nothing darkens the lyrics side the way the edge to edge look's panel does
-const SHADE: f32 = 0.24;
+const SHADE: f32 = 0.12;
 
 // where the card sits for a window, worked out once a frame before anything is drawn
 pub(super) struct Card {
@@ -63,7 +63,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     scene.push_opacity(pose.opacity);
     scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.42));
     if still.gap() > 0.001 && live_fade < 0.999 {
-        scene.fill(rect, RADIUS, SURFACE);
+        scene.fill(rect, RADIUS, *SURFACE);
     }
     if live_fade < 0.999 {
         still.draw(scene, rect, RADIUS, 1.0);
@@ -112,7 +112,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
                 .bg(Color::WHITE.with_alpha(0.09 * lit))
                 .scale(press)
                 .child(super::module_theme::title_effect(shell, ui))
-                .child(text(title, bold(15.5, TEXT).tracking(-0.02).lines(1).align(Align::Center)).w_full())
+                .child(text(title, bold(15.5, *TEXT).tracking(-0.02).lines(1).align(Align::Center)).w_full())
                 .child(text(from, font(14.0, Color::WHITE.with_alpha(0.68)).lines(1).align(Align::Center)).w_full()),
         )
         .child(transport)
