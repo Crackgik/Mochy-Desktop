@@ -2,6 +2,8 @@
 
 use crate::audio::stream::StreamBuffer;
 use crate::downloads::{self, DownloadPlaylist, Downloads, FileTarget};
+use crate::imports::Imports;
+use crate::module_store;
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
@@ -16,8 +18,9 @@ use mochy_core::recommend::{self, Recommender, RowKind, Taste};
 use mochy_core::youtube::innertube::InnerTube;
 use mochy_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // id for the local liked songs collection when opened from home or the library tab
@@ -119,12 +122,16 @@ pub enum Reply {
     Canvas { song_id: String, clip: Option<PathBuf> },
     CollectionCanvas { key: String, clip: Option<PathBuf> },
     Stream { song_id: String, handoff: Option<String>, result: Result<Playable, String> },
+    // the playing song from the source picked for it by hand
+    PlayFrom { song_id: String, from: String, result: Result<Playable, String> },
     Next { song_id: String, result: Result<NextResult, String> },
     // more songs for autoplay, carrying on the radio that seed started
     More { seed: String, result: Result<NextResult, String> },
     Settings(AppSettings),
     Storage(StorageStats),
     Toast(String),
+    // the same for something that went well
+    Cheer(String),
     // every speaker this computer has, for the device output page
     Outputs(Vec<crate::audio::OutputChoice>),
     Integration(IntegrationNews),
@@ -140,6 +147,9 @@ pub enum Reply {
     Profiles(ProfileNews),
     Modules(Vec<Module>),
     ModuleCatalog(Result<Vec<modules::CatalogEntry>, String>),
+    ModuleChecked { id: String, result: Result<String, String> },
+    // a look's own copy is ready, so its page can open
+    ModuleCopied(String),
     McpStatus(mochy_core::mcp::McpStatus),
     ArtistClip { id: String, clip: Option<PathBuf> },
     SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
@@ -264,6 +274,7 @@ enum Request {
     Canvas { song: SongItem, high_quality: bool },
     CollectionCanvas { key: String, title: String, artist: String, is_album: bool, first_song: Option<SongItem>, high_quality: bool },
     Stream { song: SongItem, high_quality: bool, fresh: bool, handoff: Option<String> },
+    PlayFrom { song: SongItem, module: Module, high_quality: bool },
     DownloadSong { song: SongItem, high_quality: bool },
     DownloadPlaylist { playlist: DownloadPlaylist, continuation: Option<String>, high_quality: bool },
     RetryDownloadLyrics(Option<String>),
@@ -338,6 +349,10 @@ enum Request {
     ModulePickFile,
     ModuleSave(Module),
     ModuleRemove(String),
+    ModuleSort(Vec<String>),
+    ModuleCheck(Module),
+    ModuleCopy(String),
+    ModuleShare(Module),
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
     VideoStream { song: SongItem, high_quality: bool },
@@ -349,6 +364,8 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Backend {
     pub(crate) downloads: Arc<Downloads>,
+    // files, accounts and the sync with youtube music
+    pub imports: Imports,
     requests: tokio::sync::mpsc::UnboundedSender<Request>,
     discord: Discord,
     replies: mpsc::Receiver<Reply>,
@@ -393,6 +410,13 @@ impl Backend {
         }
         let downloads = Arc::new(Downloads::new(&profile_dir));
         let download_store = downloads.clone();
+        let ask_again = requests.clone();
+        let refresh = Box::new(move || {
+            let _ = ask_again.send(Request::Library);
+            let _ = ask_again.send(Request::GetSettings);
+        });
+        let imports = Imports::new(library.clone(), runtime.handle().clone(), wake.clone(), refresh);
+        let likes = imports.clone();
         std::thread::Builder::new()
             .name("mochy-backend".into())
             .spawn(move || {
@@ -404,6 +428,8 @@ impl Backend {
                     download_store.load_saved();
                     let local = LocalMusic::new(&library.data_dir());
                     let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&library.data_dir())));
+                    // which source each song was switched to by hand, so it stays there when it's played again
+                    let picks: Arc<Mutex<HashMap<String, String>>> = Arc::default();
                     let link = LinkHub::new(library.clone(), local.clone());
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
                     let image_gate = Arc::new(tokio::sync::Semaphore::new(4));
@@ -544,7 +570,9 @@ impl Backend {
                         });
                     }
 
+                    likes.resume();
                     while let Some(request) = incoming.recv().await {
+                        let likes = likes.clone();
                         let downloads = download_store.clone();
                         let download_gate = download_gate.clone();
                         let lyrics_batch = lyrics_batch.clone();
@@ -552,6 +580,7 @@ impl Backend {
                         let cover_gate = cover_gate.clone();
                         let requests = req_loop.clone();
                         let mods = mods.clone();
+                        let picks = picks.clone();
                         let recommender = recommender.clone();
                         let image_gate = image_gate.clone();
                         let mood_gate = mood_gate.clone();
@@ -695,7 +724,8 @@ impl Backend {
                                 }
                                 Request::Stream { song, high_quality, fresh, handoff } => {
                                     let song_id = song.id.clone();
-                                    if let Some(playable) = downloads.playable(&song) {
+                                    let pick = picks.lock().ok().and_then(|picks| picks.get(&song_id).cloned());
+                                    if let Some(playable) = downloads.playable(&song).filter(|_| pick.is_none()) {
                                         return Ok(Some(Reply::Stream { song_id, handoff, result: Ok(playable) }));
                                     }
                                     if song.source.as_deref() == Some(downloads::SOURCE) {
@@ -705,25 +735,32 @@ impl Backend {
                                     if fresh {
                                         innertube.invalidate_stream(&song_id).await;
                                     }
-                                    // a module that plays songs gets the first go, and youtube plays what none of them have
-                                    let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
+                                    // sources above youtube music get the first go, and the ones under it step in when youtube can't play a song
+                                    let (first, last) = match song.source {
+                                        None => modules::around_youtube(&mods.read().await, pick.as_deref()),
+                                        Some(_) => Default::default(),
+                                    };
                                     let mut result = linked_or_local(&link, &local, &song).await;
-                                    if song.source.is_none() {
-                                        for module in &sources {
-                                            if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
-                                                if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
-                                                    let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
-                                                }
-                                                result = Some(Ok(start_module_stream(&innertube, &song_id, found)));
-                                                break;
-                                            }
-                                        }
+                                    if result.is_none() {
+                                        result = module_stream(&innertube, &library, &outgoing, &first, &song).await.map(Ok);
                                     }
-                                    let result = match result {
-                                        Some(r) => r,
+                                    let mut result = match result {
+                                        Some(found) => found,
                                         None => start_stream(&innertube, &song_id, high_quality).await,
                                     };
+                                    if result.is_err() {
+                                        if let Some(found) = module_stream(&innertube, &library, &outgoing, &last, &song).await {
+                                            result = Ok(found);
+                                        }
+                                    }
                                     Some(Reply::Stream { song_id, handoff, result })
+                                }
+                                Request::PlayFrom { song, module, high_quality } => {
+                                    let result = play_from(&innertube, &module, &song, high_quality).await;
+                                    if let (Ok(_), Ok(mut picks)) = (&result, picks.lock()) {
+                                        picks.insert(song.id.clone(), module.id.clone());
+                                    }
+                                    Some(Reply::PlayFrom { song_id: song.id, from: module.id, result })
                                 }
                                 Request::DownloadSong { song, high_quality } => {
                                     let song = downloads::original_song(song);
@@ -946,10 +983,12 @@ impl Backend {
                                     note.map(Reply::Toast)
                                 }
                                 Request::ToggleLike(song) => {
-                                    library.toggle_like(downloads::original_song(song)).await?;
+                                    let song = downloads::original_song(song);
+                                    let is_liked = library.toggle_like(song.clone()).await?;
                                     if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
                                         wake();
                                     }
+                                    likes.liked(&song, is_liked).await;
                                     None
                                 }
                                 Request::RecordPlay { song, at } => {
@@ -1391,60 +1430,51 @@ impl Backend {
                                 Request::Modules => Some(Reply::Modules(mods.read().await.clone())),
                                 Request::ModuleCatalog => Some(Reply::ModuleCatalog(modules::catalog(&innertube.http).await)),
                                 Request::ModuleAdd(link) => match modules::fetch(&innertube.http, &library.data_dir(), &link).await {
-                                    Ok(module) => {
+                                    Ok(fresh) => {
                                         let mut list = mods.write().await;
-                                        let name = module.name.clone();
-                                        install_module(&library.data_dir(), &mut list, module)?;
-                                        let _ = outgoing.send(Reply::Toast(format!("Added {name}.")));
+                                        let _ = outgoing.send(Reply::Cheer(module_store::add(&library.data_dir(), &mut list, fresh)?));
                                         Some(Reply::Modules(list.clone()))
                                     }
                                     Err(message) => Some(Reply::Toast(message)),
                                 },
                                 Request::ModulePickFile => {
-                                    let picked = crate::system::pick_file("Import a module", "Module archives", &["zip", "mochy", "json"]).await;
-                                    if let Some(path) = picked {
-                                        let data_dir = library.data_dir();
-                                        let res = tokio::task::spawn_blocking(move || modules::install_file(&data_dir, &path))
-                                            .await
-                                            .unwrap_or_else(|_| Err("Couldn't read that module.".into()));
-                                        match res {
-                                            Ok(module) => {
-                                                let mut list = mods.write().await;
-                                                let name = module.name.clone();
-                                                install_module(&library.data_dir(), &mut list, module)?;
-                                                let _ = outgoing.send(Reply::Toast(format!("Added {name}.")));
-                                                Some(Reply::Modules(list.clone()))
-                                            }
-                                            Err(message) => Some(Reply::Toast(message)),
-                                        }
-                                    } else {
-                                        Some(Reply::Modules(mods.read().await.clone()))
-                                    }
+                                    let Some(path) = crate::system::pick_file("Add a module", "Modules", &["mochypck", "zip", "mochy", "json"]).await else {
+                                        return Ok(Some(Reply::Modules(mods.read().await.clone())));
+                                    };
+                                    let data_dir = library.data_dir();
+                                    let fresh = tokio::task::spawn_blocking(move || modules::install_file(&data_dir, &path)).await.unwrap_or_else(|_| Err("Couldn't read that module.".into()))?;
+                                    let mut list = mods.write().await;
+                                    let _ = outgoing.send(Reply::Cheer(module_store::add(&library.data_dir(), &mut list, fresh)?));
+                                    Some(Reply::Modules(list.clone()))
                                 }
                                 Request::ModuleSave(module) => {
                                     let mut list = mods.write().await;
-                                    let mut next = list.clone();
-                                    if module.enabled && module.theme.is_some() {
-                                        for other in next.iter_mut().filter(|other| other.id != module.id && other.theme.is_some()) {
-                                            other.enabled = false;
-                                        }
-                                    }
-                                    if let Some(slot) = next.iter_mut().find(|m| m.id == module.id) {
-                                        *slot = module;
-                                    }
-                                    modules::save(&library.data_dir(), &next)?;
-                                    *list = next;
-                                    Some(Reply::Modules(list.clone()))
+                                    let done = module_store::change(&library.data_dir(), &mut list, module);
+                                    // the page already shows the change, so it hears how things really are even when that failed
+                                    let _ = outgoing.send(Reply::Modules(list.clone()));
+                                    done.map(|_| None)?
                                 }
                                 Request::ModuleRemove(id) => {
                                     let mut list = mods.write().await;
-                                    let next: Vec<_> = list.iter().filter(|m| m.id != id).cloned().collect();
-                                    modules::save(&library.data_dir(), &next)?;
-                                    for removed in list.iter().filter(|m| m.id == id) {
-                                        modules::remove_files(removed);
-                                    }
-                                    *list = next;
+                                    module_store::remove(&library.data_dir(), &mut list, &id)?;
                                     Some(Reply::Modules(list.clone()))
+                                }
+                                Request::ModuleSort(ids) => {
+                                    let mut list = mods.write().await;
+                                    let done = module_store::sort(&library.data_dir(), &mut list, &ids);
+                                    let _ = outgoing.send(Reply::Modules(list.clone()));
+                                    done.map(|_| None)?
+                                }
+                                Request::ModuleCopy(id) => {
+                                    let mut list = mods.write().await;
+                                    let copy = module_store::copy_look(&library.data_dir(), &mut list, &id)?;
+                                    let _ = outgoing.send(Reply::Modules(list.clone()));
+                                    Some(Reply::ModuleCopied(copy))
+                                }
+                                Request::ModuleShare(module) => module_store::share(&module).await.map(|told| told.map_or_else(Reply::Toast, Reply::Cheer)),
+                                Request::ModuleCheck(module) => {
+                                    let result = modules::sources::check(&innertube.http, &module).await;
+                                    Some(Reply::ModuleChecked { id: module.id, result })
                                 }
                                 Request::Profile(edit) => {
                                     let news = tokio::task::spawn_blocking(move || match edit {
@@ -1511,7 +1541,7 @@ impl Backend {
             })
             .map_err(|e| format!("Couldn't start the background worker ({e})."))?;
         let discord = Discord::start(option_env!("DISCORD_CLIENT_ID").unwrap_or_default().to_string());
-        Ok(Self { downloads, requests, discord, replies, library_replies, link_replies, mcp_commands })
+        Ok(Self { downloads, imports, requests, discord, replies, library_replies, link_replies, mcp_commands })
     }
 
     pub fn home(&self) {
@@ -1565,6 +1595,10 @@ impl Backend {
         let _ = self.requests.send(Request::Stream { song: song.clone(), high_quality, fresh, handoff });
     }
 
+    pub(crate) fn play_from(&self, song: SongItem, module: Module, high_quality: bool) {
+        let _ = self.requests.send(Request::PlayFrom { song, module, high_quality });
+    }
+
     pub(crate) fn download_song(&self, song: SongItem, high_quality: bool) {
         let _ = self.requests.send(Request::DownloadSong { song, high_quality });
     }
@@ -1611,6 +1645,26 @@ impl Backend {
 
     pub fn module_save(&self, module: Module) {
         let _ = self.requests.send(Request::ModuleSave(module));
+    }
+
+    // the order sources are asked for a song in, and looks sit on their shelf
+    pub fn module_sort(&self, ids: Vec<String>) {
+        let _ = self.requests.send(Request::ModuleSort(ids));
+    }
+
+    // asks a source once whether it answers
+    pub fn module_check(&self, module: Module) {
+        let _ = self.requests.send(Request::ModuleCheck(module));
+    }
+
+    // makes a copy of one of the app's looks to change
+    pub fn module_copy(&self, id: String) {
+        let _ = self.requests.send(Request::ModuleCopy(id));
+    }
+
+    // packs a module into one file, wherever the listener wants it
+    pub fn module_share(&self, module: Module) {
+        let _ = self.requests.send(Request::ModuleShare(module));
     }
 
     pub fn module_remove(&self, id: String) {
@@ -2075,31 +2129,6 @@ fn song_count_label(count: usize) -> String {
     crate::i18n::tr(words.into()).into_owned()
 }
 
-fn install_module(dir: &Path, list: &mut Vec<modules::Module>, module: modules::Module) -> Result<(), String> {
-    let validate = |shader: &Path| {
-        let result = std::fs::read_to_string(shader).map_err(|e| e.to_string())
-            .and_then(|source| crate::gfx::agsl_check(&source));
-        if let Err(error) = result {
-            crate::diag::log(&format!("Module shader {} ({}): {error}", module.name, shader.display()));
-            return Err(format!("Couldn't load theme effect {}.", shader.file_name().unwrap_or_default().to_string_lossy()));
-        }
-        Ok(())
-    };
-    let result = if module.theme.is_some() {
-        module.theme_shaders().into_iter().try_for_each(|relative| {
-            let path = module.theme_asset(relative).ok_or_else(|| format!("Theme effect is missing: {relative}"))?;
-            validate(&path)
-        })
-    } else {
-        module.shader.as_deref().map_or(Ok(()), |path| validate(Path::new(path)))
-    };
-    if let Err(error) = result {
-        modules::remove_files(&module);
-        return Err(error);
-    }
-    modules::replace(dir, list, module)
-}
-
 // asks the user for a picture, crops it to a 720px square in playlist_covers, and updates the library
 async fn pick_and_save_cover(library: &Library, playlist_id: &str, out: &mpsc::Sender<LibraryReply>, wake: &Wake) {
     let Some(source) = crate::system::pick_file("Choose a playlist cover", "Pictures", &["png", "jpg", "jpeg", "webp"]).await else { return };
@@ -2331,11 +2360,18 @@ async fn start_device_stream(link: &Arc<LinkHub>, device_id: &str, song: &SongIt
 fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules::Found) -> Playable {
     let provider = if found.module.is_empty() { "Module".into() } else { found.module.clone() };
     let codec = if found.format.is_empty() { "MODULE".into() } else { found.format.to_uppercase() };
+    let buffer = StreamBuffer::new();
+    let duration = found.seconds.map(|length| length as f64);
+    let meta = StreamMeta { provider, codec: codec.clone(), sample_rate: found.sample_rate, media_id: song_id.to_string(), ..StreamMeta::default() };
+    if let Some(pieces) = found.pieces {
+        tokio::spawn(download_pieces(innertube.play_http(), pieces, found.start, buffer.clone()));
+        return Playable { buffer, duration, loudness_db: None, meta };
+    }
     let info = StreamInfo {
         url: found.url,
         proxy_url: String::new(),
         headers: Default::default(),
-        codec: codec.clone(),
+        codec,
         sample_rate: None,
         bitrate: None,
         loudness_db: None,
@@ -2347,10 +2383,19 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
         mime_type: None,
         patched_init: None,
     };
-    let buffer = StreamBuffer::new();
     tokio::spawn(download(innertube.clone(), song_id.to_string(), false, info, buffer.clone()));
-    let meta = StreamMeta { provider, codec, media_id: song_id.to_string(), ..StreamMeta::default() };
-    Playable { buffer, duration: None, loudness_db: None, meta }
+    Playable { buffer, duration, loudness_db: None, meta }
+}
+
+// joined in order the pieces are one ordinary file, so the decoder never knows the difference
+async fn download_pieces(http: reqwest::Client, pieces: modules::dash::Pieces, start: Vec<u8>, buffer: Arc<StreamBuffer>) {
+    buffer.set_total(pieces.size);
+    buffer.push(&start);
+    let whole = modules::dash::fetch(http, pieces.urls, |bytes| {
+        buffer.push(bytes);
+        !unwanted(&buffer)
+    }).await;
+    buffer.finish(whole);
 }
 
 // turns youtube's reason into a plain sentence, so a dropped connection isn't blamed on youtube
@@ -2644,7 +2689,65 @@ async fn download_from_device(link: Arc<LinkHub>, device_id: String, path: Strin
 }
 
 // a cover kept inside a song file on this computer or on a paired phone, none for a web url, and an empty answer when the file has no picture or the phone is away
+// the song from the first of these sources that has it
+async fn module_stream(innertube: &Arc<InnerTube>, library: &Library, outgoing: &mpsc::Sender<Reply>, sources: &[Module], song: &SongItem) -> Option<Playable> {
+    let mut names = Names::default();
+    for module in sources {
+        let found = match names.find(innertube, module, song).await {
+            Ok(found) => found,
+            Err(reason) => {
+                crate::diag::log(&format!("{} was skipped for {}, {reason}", module.name, song.id));
+                continue;
+            }
+        };
+        if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
+            let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
+        }
+        return Some(start_module_stream(innertube, &song.id, found));
+    }
+    None
+}
+
+// one source and nobody else
+async fn play_from(innertube: &Arc<InnerTube>, module: &Module, song: &SongItem, high_quality: bool) -> Result<Playable, String> {
+    if module.id == modules::built_in::YOUTUBE_MUSIC {
+        return start_stream(innertube, &song.id, high_quality).await;
+    }
+    let found = Names { any_length: true, ..Names::default() }.find(innertube, module, song).await?;
+    Ok(start_module_stream(innertube, &song.id, found))
+}
+
+// a song's own name for when youtube translated it, asked for once and only after a source didn't know the translated one
+#[derive(Default)]
+struct Names {
+    original: Option<Option<String>>,
+    // a source somebody picked by hand may play the album's cut of a longer video, one the app picks has to be the same length
+    any_length: bool,
+}
+
+impl Names {
+    async fn find(&mut self, innertube: &InnerTube, module: &Module, song: &SongItem) -> Result<modules::Found, String> {
+        let track = track_of(song);
+        let reason = match modules::find_stream(&innertube.http, module, &track).await {
+            Ok(found) => return Ok(found),
+            Err(reason) => reason,
+        };
+        if self.original.is_none() {
+            self.original = Some(mochy_core::youtube::titles::original(&innertube.http, &song.id).await);
+        }
+        let title = self.original.clone().flatten().unwrap_or_else(|| track.title.clone());
+        if title == track.title && !self.any_length {
+            return Err(reason);
+        }
+        let duration_secs = track.duration_secs.filter(|_| !self.any_length);
+        modules::find_stream(&innertube.http, module, &modules::Track { title, duration_secs, ..track }).await
+    }
+}
+
 async fn own_art(link: &LinkHub, local: &LocalMusic, url: &str) -> Option<Option<Vec<u8>>> {
+    if let Some(picture) = crate::own_pictures::find(url) {
+        return Some(picture);
+    }
     if let Some(id) = url.strip_prefix("local-art:") {
         return Some(local.art(id).await.map(|(bytes, _)| bytes));
     }
@@ -2791,7 +2894,10 @@ fn cover_pixels(bytes: &[u8], width: u32, height: u32, blur: f32, trim: bool, fi
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     reader.limits(limits);
-    let decoded = reader.decode().ok()?;
+    let decoded = match crate::own_pictures::drawn(bytes, width.max(height)) {
+        Some(drawing) => drawing,
+        None => reader.decode().ok()?,
+    };
     let image = if trim { trim_letterbox(decoded) } else { decoded };
     let (tw, th) = (width.max(1), height.max(1));
     let mut filled = if !fit && image.width() == tw && image.height() == th {
@@ -2901,15 +3007,16 @@ mod tests {
             ("spotify-style-v4_4_mochyymodule.zip", "spotify-style", 0, None, 0),
         ] {
             let root = output.join(id).join("Mochy");
-            let module = mochy_core::modules::install_file(&root, &fixtures.join(zip))
+            let fresh = mochy_core::modules::install_file(&root, &fixtures.join(zip))
                 .unwrap_or_else(|error| panic!("{zip}: {error}"));
+            let [module] = fresh.as_slice() else { panic!("{zip}: more than one module") };
             assert!(module.theme.is_some(), "{zip}");
             assert_eq!(module.theme_shaders().len(), shader_count, "{zip}");
             let mut modules = mochy_core::modules::load(&root);
-            super::install_module(&root, &mut modules, module)
+            crate::module_store::add(&root, &mut modules, fresh)
                 .unwrap_or_else(|error| panic!("{zip}: {error}"));
             let persisted = mochy_core::modules::load(&root);
-            assert_eq!(persisted.iter().filter(|module| module.enabled).count(), 1);
+            assert_eq!(persisted.iter().filter(|module| module.enabled && module.is_look()).count(), 1);
             assert_eq!(persisted.last().unwrap().id, format!("zip.{id}"));
             let module = persisted.last().unwrap();
             let theme = module.theme.as_ref().unwrap();

@@ -69,6 +69,10 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
+# signing in to other music services happens on their own page, shown by the web view the system already has, and linux borrows an installed browser instead
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+wry = { version = "0.58", default-features = false }
+
 [target.'cfg(windows)'.build-dependencies]
 # the exe's icon in explorer and the taskbar
 winresource = { version = "0.1", default-features = false }
@@ -77,6 +81,8 @@ winresource = { version = "0.1", default-features = false }
 tray-icon = "0.28.0"
 # the system media controls, so the taskbar, the media keys and other media apps see what's playing
 souvlaki = { version = "0.9.3", default-features = false }
+# for installing mochy, its start menu link and its entry in settings, the same copy wgpu and cpal already bring
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # pure-rust d-bus for the mpris media controls, on zbus 5 so it shares one copy with the tray
@@ -87,7 +93,7 @@ ksni = "0.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 # finder style unified toolbar inset for the macos traffic lights, already pulled in by winit
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSResponder", "NSToolbar", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSToolbar", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSProcessInfo", "NSObject", "NSNotification", "NSOperation", "block2", "NSAppleEventDescriptor", "NSAppleEventManager", "NSDistributedNotificationCenter", "NSDictionary", "objc2-core-services"] }
 # hears the window go in and out of fullscreen, already pulled in by rfd and wgpu
 block2 = "0.6"

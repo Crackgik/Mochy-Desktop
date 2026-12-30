@@ -10,13 +10,24 @@ mod i18n;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;
+mod importer;
+mod imports;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
+mod module_store;
+mod own_pictures;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod rehearsal;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod pack_cli;
 mod pages;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod setup;
 mod shell;
+mod sign_in;
 #[cfg(target_os = "windows")]
 mod smtc;
 mod system;
@@ -137,7 +148,38 @@ pub fn run() {
         }
         return;
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(at) = args.iter().position(|a| a == pack_cli::FLAG) {
+        match pack_cli::run(&args[at + 1..]) {
+            Ok(said) => println!("{said}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    // the sign in page of another service, opened by the mochy that's already running
+    if let Some(at) = args.iter().position(|a| a == sign_in::FLAG) {
+        sign_in::run(args.get(at + 1).map_or("", String::as_str));
+        return;
+    }
     let gpu_prefs = gfx::GpuPrefs::from_args(&args);
+    #[cfg(windows)]
+    if args.iter().any(|a| a == setup::REMOVE_FLAG) {
+        setup::uninstall(&args, gpu_prefs);
+        return;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let wants_setup = args.iter().any(|a| a == "--setup");
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if wants_setup && args.iter().any(|a| a == "--snapshot" || a == "--bench") {
+        if let Err(e) = setup::run_headless(&args, &gpu_prefs) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--audio-check") {
         let downloads = args.windows(2).any(|args| args[0] == "--tab" && args[1] == "downloads");
         if let Err(e) = audio_check(&gpu_prefs, downloads) {
@@ -158,12 +200,32 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let instance = {
         let wait_for_release = args.iter().any(|a| a == "--wait-instance");
-        match instance::acquire(&mochy_core::profiles::base_dir(), wait_for_release) {
+        // asked before the lock, which makes the data folder
+        let first_run = !wait_for_release && setup::is_wanted();
+        let guard = match instance::acquire(&mochy_core::profiles::home_dir(), wait_for_release) {
             instance::Outcome::Primary(guard) => Some(guard),
-            instance::Outcome::Secondary => return,
+            instance::Outcome::Secondary => {
+                if wants_setup {
+                    eprintln!("Mochy is already open. Close it first, then start setup again.");
+                }
+                return;
+            }
+        };
+        // a copy started by an update or a profile switch goes straight into the app
+        if wants_setup || first_run {
+            setup::run(gpu_prefs, guard, setup::start_from(&args));
+            return;
         }
+        guard
     };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(folder) = mochy_core::profiles::unplugged() {
+        diag::fatal(&format!("Mochy's library is in {}, and that drive isn't connected. Plug it in and open Mochy again.", folder.display()));
+        return;
+    }
     diag::init();
+    #[cfg(windows)]
+    setup::refresh_version();
     run_window(
         EventLoop::with_user_event().build(),
         gpu_prefs,
@@ -745,29 +807,14 @@ impl Running {
         style_macos_window(&window);
         let (gpu, surface) = gfx::Gpu::open_window(window.clone(), gpu_prefs, Arc::new(diag::log))?;
 
-        let caps = surface.get_capabilities(&gpu.adapter);
-        let format = pick_surface_format(&caps).ok_or("This window can't be drawn into.")?;
-        let color_space = pick_color_space(&caps, format);
-        let alpha_mode = pick_alpha_mode(&caps);
-        let size = surface_size(&window);
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            color_space,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            // double-buffered swapchain on macos/linux avoids holding a third full-resolution retina/vulkan drawable in ram
-            desired_maximum_frame_latency: if cfg!(any(target_os = "macos", target_os = "linux")) { 1 } else { 2 },
-            alpha_mode,
-            view_formats: vec![],
-        };
+        let config = surface_config(&surface, &gpu, surface_size(&window))?;
         configure_surface(&surface, &gpu.device, &config);
-        diag::log(&format!("surface ready: {:?} {:?} {:?}", format, color_space, alpha_mode));
+        diag::log(&format!("surface ready: {:?} {:?} {:?}", config.format, config.color_space, config.alpha_mode));
 
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
-        let shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        let mut shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        shell.begin_launch(&gpu, &mut renderer, window.scale_factor() as f32, None);
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let shell = {
             let mut shell = shell;
@@ -1156,7 +1203,7 @@ impl Running {
             self.next_wake = None;
             return;
         }
-        let delay = if ui_moving { Some(Duration::ZERO) } else { self.shell.next_wakeup(&self.ui, lh, time) };
+        let delay = if ui_moving { Some(Duration::ZERO) } else { self.shell.next_wakeup(&self.ui, time) };
         match delay {
             // lyrics ask for every frame even while unfocused, so the cap counts from when this frame started
             Some(delay) if delay.is_zero() => match self.frame_cap() {
@@ -1382,6 +1429,24 @@ fn os_trim_memory() {
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
+}
+
+// how a window's surface is set up, the same for the app and the setup window
+fn surface_config(surface: &wgpu::Surface<'_>, gpu: &gfx::Gpu, size: winit::dpi::PhysicalSize<u32>) -> Result<wgpu::SurfaceConfiguration, String> {
+    let caps = surface.get_capabilities(&gpu.adapter);
+    let format = pick_surface_format(&caps).ok_or("This window can't be drawn into.")?;
+    Ok(wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        color_space: pick_color_space(&caps, format),
+        width: size.width.max(1),
+        height: size.height.max(1),
+        present_mode: wgpu::PresentMode::AutoVsync,
+        // double-buffered swapchain on macos/linux avoids holding a third full-resolution retina/vulkan drawable in ram
+        desired_maximum_frame_latency: if cfg!(any(target_os = "macos", target_os = "linux")) { 1 } else { 2 },
+        alpha_mode: pick_alpha_mode(&caps),
+        view_formats: vec![],
+    })
 }
 
 // wraps surface reconfiguration in an autorelease pool on apple platforms so resize drawables release immediately
@@ -1705,6 +1770,10 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     shell.sidebar_open = args.iter().any(|a| a == "--sidebar");
     shell.phone |= args.iter().any(|a| a == "--phone");
+    // --launch-at holds the opening at that many seconds in
+    if let Some(at) = value("--launch-at").and_then(|v| v.parse().ok()) {
+        shell.begin_launch(&gpu, &mut renderer, scale, Some(at));
+    }
     if let Some((top, bottom)) = pair("--insets") {
         shell.insets = shell::Insets { top, bottom, ..Default::default() };
     }
@@ -1840,9 +1909,6 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     if flag("--settings") {
         shell.open_settings(value("--settings-cat").map(String::as_str), value("--settings-sub").map(String::as_str));
     }
-    if flag("--onboarding") {
-        shell.open_onboarding(value("--onboarding-step").map(String::as_str), value("--onboarding-modal").map(String::as_str));
-    }
     draw(&mut ui, &mut shell, time - 2.0);
     let deadline = Instant::now() + Duration::from_secs(20);
     while (shell.waiting() || shell.route_waiting()) && Instant::now() < deadline {
@@ -1875,6 +1941,17 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
     draw(&mut ui, &mut shell, time - 1.0);
     draw(&mut ui, &mut shell, time);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let time = match value("--do") {
+        Some(script) => rehearsal::play(script, &mut ui, time, &mut |ui, now| draw(ui, &mut shell, now))?,
+        None => time,
+    };
+    // pictures a page only asked for in these last frames get a moment to land too
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while shell.waiting() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        draw(&mut ui, &mut shell, time);
+    }
 
     if let Some(n) = value("--bench").and_then(|v| v.parse::<u32>().ok()) {
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
