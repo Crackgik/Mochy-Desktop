@@ -32,7 +32,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.queue_open = false;
     }
     if ui.clicked(id("fpp-like")) {
-        shell.toggle_like();
+        like(shell);
     }
 }
 
@@ -157,7 +157,7 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     scene.push_opacity(shown);
     scene.soft(rect.translate(0.0, 16.0), 18.0, 36.0, Color::BLACK.with_alpha(0.5));
     if still.gap() > 0.001 && live.is_none() {
-        scene.fill(rect, 16.0, SURFACE);
+        scene.fill(rect, 16.0, *SURFACE);
     }
     if live_fade < 0.999 {
         still.draw(scene, rect, 16.0, 1.0);
@@ -191,7 +191,7 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(title, bold(22.0, TEXT).tracking(-0.03).lines(1)))
+                .child(text(title, bold(22.0, *TEXT).tracking(-0.03).lines(1)))
                 .child(text(artist, font(16.0, Color::WHITE.with_alpha(0.65)).lines(1))),
         )
         .child_opt(heart);
@@ -205,7 +205,7 @@ fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
     let cover = shell.covers(scene.scale()).get(&song.thumbnail, HEADER_H, HEADER_H);
     let art = match cover {
         Some(c) => image(c).size(HEADER_H, HEADER_H).radius(10.0),
-        None => div().size(HEADER_H, HEADER_H).no_shrink().radius(10.0).bg(SURFACE),
+        None => div().size(HEADER_H, HEADER_H).no_shrink().radius(10.0).bg(*SURFACE),
     };
     let source = (shell.lyrics_open && !shell.queue_open).then(|| lyrics_menu::chip(ui, id("fp-lyrics-src"), pane::source_name(shell)));
     let head = row()
@@ -221,8 +221,8 @@ fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(song.title.clone(), bold(16.0, TEXT).lines(1)))
-                .child(text(song.artist_names(), font(13.5, TEXT_SECONDARY).lines(1))),
+                .child(text(song.title.clone(), bold(16.0, *TEXT).lines(1)))
+                .child(text(song.artist_names(), font(13.5, *TEXT_SECONDARY).lines(1))),
         )
         .child_opt(source);
     ui.render(scene, text_system, head, Rect::new(SIDE, y, w - SIDE * 2.0, HEADER_H));
@@ -358,4 +358,13 @@ fn disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
         .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.08 * lit) })
         .scale(press)
         .child(icon(glyph, 16.0, if on { Color::BLACK } else { Color::WHITE }))
+}
+
+// the heart flips at once and the library's next snapshot settles it
+fn like(shell: &mut Shell) {
+    let Some(song) = shell.current.clone().filter(|_| shell.steer.is_none()) else { return };
+    if !shell.liked_ids.remove(&song.id) {
+        shell.liked_ids.insert(song.id.clone());
+    }
+    shell.backend.toggle_like(song);
 }
