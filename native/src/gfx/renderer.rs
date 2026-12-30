@@ -201,6 +201,7 @@ pub struct Renderer {
     split_passes: bool,
     pub last_stats: RenderStats,
     pub blur_quality: blur::BlurQuality,
+    pub efficient: bool,
 }
 
 impl Renderer {
@@ -234,6 +235,7 @@ impl Renderer {
             split_passes,
             last_stats: RenderStats::default(),
             blur_quality: blur::BlurQuality::default(),
+            efficient: false,
         }
     }
 
@@ -771,9 +773,11 @@ impl Renderer {
             return;
         }
         // rounded the way the blur cache rounds, at the coarsest resolution the blur reaches
-        let coarsest = self.blur_quality.finer(blur::glass_downscale(radius, false)) as f32;
+        // One downsampled pass pair at the lightest setting. Respect explicit higher quality.
+        let low = self.efficient && self.blur_quality == blur::BlurQuality::UltraLow;
+        let coarsest = self.blur_quality.finer(blur::glass_downscale(radius, low)) as f32;
         let max_radius = if radius > 0.5 { blur::quantize(radius / coarsest) * coarsest } else { 0.0 };
-        let plan = BandPlan::new(length, max_radius, ramp, false, self.blur_quality);
+        let plan = BandPlan::new(length, max_radius, ramp, low, self.blur_quality);
         let mask = b.mask.map(|m| scale_mask(m, scale));
         let along = |a: f32, z: f32| {
             if across {
