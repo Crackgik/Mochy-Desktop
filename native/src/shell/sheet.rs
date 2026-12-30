@@ -1,27 +1,24 @@
 // the sheet every menu shares, the phone's song menu look (YouTubeSongMenu.kt), big cards up top and groups of rows under, rising from the button or pointer that opened it
 
-use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
+use super::settings_prefs::{animated_covers_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL as THEME_PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, MENU, MENU_LIT, MENU_TILE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use serde_json::json;
 
-pub(super) const PANEL: Color = THEME_PANEL;
-pub(super) const TILE: Color = SURFACE;
-pub(super) const TILE_LIT: Color = SURFACE_HOVER;
 const DANGER: Color = Color::hex(0xff8a80);
 
 // fixed sizes, so the panel's height is known before it's laid out and it can sit right on its button
 const WIDTH: f32 = 290.0;
-const PAD: f32 = 10.0;
-const GAP: f32 = 8.0;
+pub(super) const PAD: f32 = 10.0;
+pub(super) const GAP: f32 = 8.0;
 const CARD_H: f32 = 74.0;
-const ROW_H: f32 = 40.0;
+pub(super) const ROW_H: f32 = 40.0;
 const HEAD_H: f32 = 40.0;
 const NOTE_H: f32 = 40.0;
 
@@ -70,6 +67,7 @@ enum Act {
     Repeat,
     Speed,
     Translation,
+    PlayFrom,
 }
 
 // one card or row, what it does, its icon and its words
@@ -92,6 +90,9 @@ pub(super) enum Page {
     Repeat,
     Speed,
     Translation,
+    PlayFrom,
+    // the app's own pages, for looks whose rail is away
+    Pages,
 }
 
 // what to do with a list of songs once they're here
@@ -136,8 +137,19 @@ impl SheetState {
         self.open = false;
     }
 
+    pub(super) fn shows_pages(&self) -> bool {
+        self.open && self.page == Page::Pages
+    }
+
     pub(super) fn set_page(&mut self, page: Page) {
         self.page = page;
+    }
+
+    // the switch is done, so the menu goes away if that page is still the one showing
+    pub(super) fn close_play_from(&mut self) {
+        if self.page == Page::PlayFrom {
+            self.open = false;
+        }
     }
 
     // steps back one nested page inside the same panel before closing the sheet
@@ -148,7 +160,7 @@ impl SheetState {
         match self.page {
             Page::AboutSource => self.page = Page::AboutSong,
             Page::AboutSong | Page::StreamInfo => self.page = Page::SongDetails,
-            Page::SongDetails | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation if self.return_to_actions => self.page = Page::Actions,
+            Page::SongDetails | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation | Page::PlayFrom if self.return_to_actions => self.page = Page::Actions,
             Page::Playlists | Page::Delete => self.page = Page::Actions,
             _ => self.open = false,
         }
@@ -165,6 +177,16 @@ pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f3
     s.return_to_actions = true;
     s.anchor = anchor;
     s.at = at;
+}
+
+// the list of pages under the bar's own page button, which puts it away again
+pub(super) fn open_pages(shell: &mut Shell, anchor: Id) {
+    let s = &mut shell.sheet;
+    if s.shows_pages() {
+        s.open = false;
+        return;
+    }
+    (s.open, s.page, s.return_to_actions, s.anchor, s.at) = (true, Page::Pages, false, anchor, None);
 }
 
 // opens song details right over the title and artist text in the same menu panel style
@@ -287,6 +309,10 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 ];
                 if shell.steer.is_none() {
                     defaults.insert(1, Item(Act::Speed, "play", "Playback speed"));
+                    // a phone's song and a file of your own only play from where they are
+                    if song.source.is_none() {
+                        defaults.insert(0, Item(Act::PlayFrom, "swap", "Switch provider"));
+                    }
                 }
                 let extra = defaults.into_iter().filter(|item| !themed.iter().any(|theme| theme.0 == item.0)).collect();
                 if !themed.is_empty() {
@@ -376,8 +402,13 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.sheet.open = false;
         return;
     }
+    if shell.sheet.page == Page::Pages {
+        super::pages_menu::clicks(shell, ui);
+        return;
+    }
     let Some(target) = shell.sheet.target.clone() else { return };
     match shell.sheet.page {
+        Page::Pages => {}
         Page::Actions => action_clicks(shell, ui, target),
         Page::Playlists => playlist_clicks(shell, ui, target),
         Page::Delete => delete_clicks(shell, ui, target),
@@ -388,6 +419,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         }
         Page::SleepTimer => super::sleep_timer::clicks(shell, ui),
         Page::Output => super::play_on::clicks(shell, ui),
+        Page::PlayFrom => super::play_from::clicks(shell, ui),
         Page::Repeat | Page::Speed | Page::Translation => playback_option_clicks(shell, ui),
     }
 }
@@ -406,6 +438,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         Act::Repeat => Some(Page::Repeat),
         Act::Speed => Some(Page::Speed),
         Act::Translation => Some(Page::Translation),
+        Act::PlayFrom => Some(Page::PlayFrom),
         _ => None,
     };
     if let Some(page) = next_page {
@@ -692,25 +725,20 @@ pub(super) fn place(ui: &Ui, anchor: Id, at: Option<(f32, f32)>, w: f32, h: f32,
     (rect, if below { -1.0 } else { 1.0 })
 }
 
-// the sheet's own card, frosted glassmorphism on floating overlay sheets
-pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: f32, glass: bool) -> El<'a> {
-    let mut el = col()
+// the sheet's own card, rising a little toward where it opened from as it fades in
+pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: f32) -> El<'a> {
+    col()
         .id(me)
         .w_full()
         .h_full()
         .p(pad)
         .gap(GAP)
-        .radius(16.0)
-        .bg(if glass { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
+        .radius(24.0)
+        .bg(*MENU)
         .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45))
         .opacity(open)
         .scale(0.94 + 0.06 * open)
-        .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open));
-    if glass {
-        el = el.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
-    el
+        .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open))
 }
 
 // a light dim, and a click anywhere outside puts the sheet away
@@ -726,28 +754,34 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if open < 0.001 {
         return;
     }
-    let Some(target) = shell.sheet.target.clone() else { return };
     let page = shell.sheet.page;
+    let target = shell.sheet.target.clone();
+    if target.is_none() && page != Page::Pages {
+        return;
+    }
     let show_back = shell.sheet.return_to_actions;
     let anchor = shell.sheet.anchor;
     let at = shell.sheet.at;
     scrim(ui, scene, text_system, id("sheet-scrim"), open, w, h);
     let width = match page {
         Page::Actions | Page::Playlists | Page::Delete => WIDTH,
-        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation => 320.0,
+        Page::Pages => super::pages_menu::WIDTH,
+        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation | Page::PlayFrom => 320.0,
         Page::AboutSong | Page::StreamInfo => 360.0,
     }
     .min((w - 32.0).max(260.0));
     let (body, ph) = match page {
-        Page::Actions => actions(shell, ui, &target),
-        Page::Playlists => playlists(shell, ui, &target),
-        Page::Delete => confirm_delete(ui, &target),
+        Page::Pages => super::pages_menu::build(shell, ui),
+        Page::Actions => target.as_ref().map_or((Vec::new(), 120.0), |target| actions(shell, ui, target)),
+        Page::Playlists => target.as_ref().map_or((Vec::new(), 120.0), |target| playlists(shell, ui, target)),
+        Page::Delete => target.as_ref().map_or((Vec::new(), 120.0), |target| confirm_delete(ui, target)),
         Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo => match &target {
-            Target::Song { song, .. } => super::song_details::build(shell, ui, page, song, show_back, scale),
+            Some(Target::Song { song, .. }) => super::song_details::build(shell, ui, page, song, show_back, scale),
             _ => (Vec::new(), 120.0),
         },
         Page::SleepTimer => super::sleep_timer::build(shell, ui, show_back),
         Page::Output => super::play_on::build(shell, ui, show_back),
+        Page::PlayFrom => super::play_from::build(shell, ui, width),
         Page::Repeat | Page::Speed | Page::Translation => playback_options(shell, ui, page),
     };
     let draggable = shell.theme.active() && anchor == id("fp-more");
@@ -761,13 +795,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         if ui.dragging(handle) { rect.y += delta.min(h * 0.6); }
         if ui.released_from(handle) && delta >= 44.0 { shell.sheet.close(); }
     }
-    let scrollable = ph + handle_height > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer);
+    let scrollable = ph + handle_height > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer | Page::PlayFrom);
     let inner = if scrollable {
         col().scroll_y(id("sheet-scroll")).w_full().grow(1.0).min_h(0.0).gap(GAP).children(body)
     } else {
         col().w_full().gap(GAP).children(body)
     };
-    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD, blur_enabled(&shell.settings))
+    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD)
         .child_if(draggable, || row().id(handle).w_full().h(handle_height).no_shrink().center()
             .child(div().size(32.0, 4.0).radius(2.0).bg(Color::WHITE.with_alpha(0.30))))
         .child(inner);
@@ -780,7 +814,7 @@ fn actions<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32
     let ph = PAD * 2.0 + CARD_H + GAP * groups.len() as f32 + ROW_H * rows as f32;
     let mut body = vec![cards.iter().fold(row().gap(GAP), |r, item| r.child(card(ui, *item)))];
     for group in &groups {
-        body.push(group.iter().fold(col().radius(16.0).bg(TILE).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
+        body.push(group.iter().fold(col().radius(16.0).bg(*MENU_TILE).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
     }
     (body, ph)
 }
@@ -859,7 +893,7 @@ fn playback_options<'a>(shell: &Shell, ui: &mut Ui, page: Page) -> (Vec<El<'a>>,
     };
     let mut body = vec![head(ui, title), options];
     if !note.is_empty() {
-        body.push(text(note, font(13.0, TEXT_SECONDARY)));
+        body.push(text(note, font(13.0, *TEXT_SECONDARY)));
     }
     (body, if page == Page::Translation { 205.0 } else { 175.0 })
 }
@@ -878,12 +912,12 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
         .gap(12.0)
         .radius(16.0)
         .align_center()
-        .bg(TILE.lerp(TILE_LIT, create_lit))
-        .child(icon("plus", 15.0, TEXT))
-        .child(text("New playlist", bold(13.5, TEXT)));
+        .bg(MENU_TILE.lerp(*MENU_LIT, create_lit))
+        .child(icon("plus", 15.0, *TEXT))
+        .child(text("New playlist", bold(13.5, *TEXT)));
     let mut body = vec![head(ui, "Add to a playlist"), new_row];
     if !lists.is_empty() {
-        let mut list = col().scroll_y(id("sheet-lists")).h(list_h).radius(16.0).bg(TILE).clip();
+        let mut list = col().scroll_y(id("sheet-lists")).h(list_h).radius(16.0).bg(*MENU_TILE).clip();
         for (i, (_, name)) in lists.into_iter().enumerate() {
             let me = id_at("sheet-list", i);
             let lit = hover(ui, me);
@@ -894,9 +928,9 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
                     .px(14.0)
                     .gap(12.0)
                     .align_center()
-                    .bg(TILE_LIT.with_alpha(lit))
+                    .bg(MENU_LIT.with_alpha(lit))
                     .child(icon("playlistAdd", 15.0, Color::WHITE.with_alpha(0.85)))
-                    .child(text(name, font(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
+                    .child(text(name, font(13.5, *TEXT).lines(1)).grow(1.0).min_w(0.0)),
             );
         }
         body.push(list);
@@ -910,7 +944,7 @@ fn confirm_delete<'a>(ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32) {
         Target::Own { name, .. } => name.clone(),
         _ => String::new(),
     };
-    let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this computer. Its songs stay in your library.").into()), font(13.0, TEXT_SECONDARY).line_height(1.35)).w_full().h(NOTE_H).px(4.0);
+    let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this computer. Its songs stay in your library.").into()), font(13.0, *TEXT_SECONDARY).line_height(1.35)).w_full().h(NOTE_H).px(4.0);
     (vec![head(ui, "Delete this playlist?"), note, wide_button(ui, id("sheet-confirm"), "Delete", true, true), wide_button(ui, id("sheet-cancel"), "Keep it", true, false)], ph)
 }
 
@@ -922,17 +956,17 @@ pub(super) fn head<'a>(ui: &mut Ui, title: &'static str) -> El<'a> {
         .h(HEAD_H)
         .gap(10.0)
         .align_center()
-        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("arrowLeft", 14.0, TEXT)))
-        .child(text(title, bold(14.5, TEXT)))
+        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("arrowLeft", 14.0, *TEXT)))
+        .child(text(title, bold(14.5, *TEXT)))
 }
 
 fn wide_button<'a>(ui: &mut Ui, me: Id, label: &'static str, ready: bool, danger: bool) -> El<'a> {
     let lit = if ready { hover(ui, me) } else { 0.0 };
     let press = bounce(ui, me, 1.0, 0.97);
     let (bg, fg) = match (ready, danger) {
-        (false, _) => (TILE, Color::WHITE.with_alpha(0.4)),
+        (false, _) => (*MENU_TILE, Color::WHITE.with_alpha(0.4)),
         (true, true) => (Color::rgba(1.0, 0.35, 0.35, 0.16 + 0.08 * lit), DANGER),
-        (true, false) => (TILE.lerp(TILE_LIT, lit), TEXT),
+        (true, false) => (MENU_TILE.lerp(*MENU_LIT, lit), *TEXT),
     };
     row().id(me).h(ROW_H).radius(14.0).center().bg(bg).scale(press).child(text(label, bold(13.5, fg)))
 }
@@ -949,16 +983,16 @@ fn card<'a>(ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
         .p(13.0)
         .radius(16.0)
         .justify_between()
-        .bg(TILE.lerp(TILE_LIT, lit))
+        .bg(MENU_TILE.lerp(*MENU_LIT, lit))
         .scale(press)
-        .child(icon(glyph, 18.0, TEXT))
-        .child(text(name, bold(13.5, TEXT)))
+        .child(icon(glyph, 18.0, *TEXT))
+        .child(text(name, bold(13.5, *TEXT)))
 }
 
 fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
     let me = act_id(act);
     let lit = hover(ui, me);
-    let tint = if matches!(act, Act::Delete) { DANGER } else { TEXT };
+    let tint = if matches!(act, Act::Delete) { DANGER } else { *TEXT };
     let badge: Option<(String, bool)> = match act {
         Act::ToggleYtVideo => {
             let on = yt_video_enabled(&shell.settings);
@@ -977,7 +1011,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
         .px(14.0)
         .gap(12.0)
         .align_center()
-        .bg(TILE_LIT.with_alpha(lit))
+        .bg(MENU_LIT.with_alpha(lit))
         .child(icon(glyph, 16.0, tint.with_alpha(0.85)))
         .child(text(name, font(13.5, tint)).grow(1.0).min_w(0.0));
     if let Some((label, active)) = badge {
@@ -988,7 +1022,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
                 .radius(999.0)
                 .no_shrink()
                 .bg(if active { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.1) })
-                .child(text(crate::i18n::tr((label).into()), bold(11.0, if active { Color::BLACK } else { TEXT_SECONDARY }))),
+                .child(text(crate::i18n::tr((label).into()), bold(11.0, if active { Color::BLACK } else { *TEXT_SECONDARY }))),
         );
     }
     line

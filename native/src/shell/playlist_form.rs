@@ -1,13 +1,12 @@
 // the phone's create and edit playlist sheet (CreatePlaylistDialog.kt, PlaylistForm.kt), a carousel of covers, then the title and what it's about
 
-use super::settings_prefs::blur_enabled;
-use super::sheet::{panel, scrim, TILE};
+use super::sheet::{panel, scrim};
 use super::Shell;
 use crate::backend::{CoverPick, PlaylistEdit};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
 use crate::pages::library::parse_cover_choice;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, MENU_TILE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, Curve, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use mochy_core::youtube::models::SongItem;
@@ -169,25 +168,25 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .radius(18.0)
                 .center()
                 .gap(10.0)
-                .bg(TILE)
+                .bg(*MENU_TILE)
                 .stroke(1.5, Color::WHITE.with_alpha(0.16))
-                .child(row().size(44.0, 44.0).radius(22.0).center().bg(Color::WHITE.with_alpha(0.12)).child(icon("plus", 17.0, TEXT)))
-                .child(text("Your own picture", font(12.5, TEXT_SECONDARY))),
+                .child(row().size(44.0, 44.0).radius(22.0).center().bg(Color::WHITE.with_alpha(0.12)).child(icon("plus", 17.0, *TEXT)))
+                .child(text("Your own picture", font(12.5, *TEXT_SECONDARY))),
             (i, _) => artwork::artwork(&mut covers, Art::Generated { style: CoverStyle::ALL[i - 1], title: &title, seed: &seed, artwork: artwork_url.as_deref() }, Shape::Rounded(18.0), CARD, CARD),
         };
         strip = strip.child(div().id(me).size(CARD, CARD).no_shrink().scale(0.86 + 0.14 * focus + 0.02 * lit).opacity(0.5 + 0.5 * focus).child(face));
     }
     drop(covers);
 
-    let label = |words: &'static str| text(words, bold(12.5, TEXT_SECONDARY)).h(LABEL_H).margin(0.0, 0.0, 6.0, 4.0);
+    let label = |words: &'static str| text(words, bold(12.5, *TEXT_SECONDARY)).h(LABEL_H).margin(0.0, 0.0, 6.0, 4.0);
     let close = id("pf-close");
     let close_lit = hover(ui, close);
     let head = row()
         .h(HEAD_H)
         .align_center()
         .justify_between()
-        .child(text(if editing { "Edit playlist" } else { "New playlist" }, bold(17.0, TEXT)))
-        .child(row().id(close).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * close_lit)).child(icon("close", 13.0, TEXT)));
+        .child(text(if editing { "Edit playlist" } else { "New playlist" }, bold(17.0, *TEXT)))
+        .child(row().id(close).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * close_lit)).child(icon("close", 13.0, *TEXT)));
     let save = id("pf-save");
     let save_lit = if ready { hover(ui, save) } else { 0.0 };
     let press = bounce(ui, save, 1.0, 0.97);
@@ -196,7 +195,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .h(BUTTON_H)
         .radius(BUTTON_H / 2.0)
         .center()
-        .bg(if ready { Color::WHITE.with_alpha(0.9 + 0.1 * save_lit) } else { TILE })
+        .bg(if ready { Color::WHITE.with_alpha(0.9 + 0.1 * save_lit) } else { *MENU_TILE })
         .scale(press)
         .child(text(if editing { "Save" } else { "Create playlist" }, bold(14.0, if ready { Color::BLACK } else { Color::WHITE.with_alpha(0.4) })));
     let body = col()
@@ -210,5 +209,5 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(div().h(18.0))
         .child(button);
     let rect = Rect::new(((w - WIDTH) * 0.5).max(16.0), ((h - HEIGHT) * 0.5).max(16.0), WIDTH, HEIGHT);
-    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, WIDTH, HEIGHT, PAD, blur_enabled(&shell.settings)).child(body), rect);
+    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, WIDTH, HEIGHT, PAD).child(body), rect);
 }

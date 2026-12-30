@@ -1,9 +1,8 @@
 // the full player's volume, a speaker disc that opens into a tall pill slider when it's tapped or dragged, with the level beside it
 
-use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, ACCENT, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, ACCENT, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{div, icon, id, row, sub, text, Curve, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
@@ -152,25 +151,20 @@ pub(super) fn control<'a>(shell: &mut Shell, ui: &mut Ui, animate: bool) -> El<'
     let t = ui.anim(sub(me, 20), if shell.volume.open { 1.0 } else { 0.0 }, if animate && !reopened { 0.34 } else { 0.0 }, Curve::Ios);
     let held = ui.anim(sub(me, 21), if dragging { 1.0 } else { 0.0 }, 0.2, Curve::Ease);
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.92);
+    let press = bounce(ui, me, 1.06, 0.92);
     let height = WIDTH + (OPEN_HEIGHT - WIDTH) * t;
     let speaker = if level <= 0.001 { "mute" } else { "volume" };
-    let glass_on = blur_enabled(&shell.settings);
 
-    let mut pill = div()
+    let pill = div()
         .id(me)
         .size(WIDTH, height)
         .radius(WIDTH * 0.5)
         .no_shrink()
         .clip()
-        .bg(if glass_on { GLASS_TINT.lerp(Color::WHITE, 0.08 * lit) } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-        .stroke(1.0, BORDER_GLASS)
+        .bg(Color::WHITE.with_alpha(0.18 + 0.1 * lit))
         .scale(press + (1.0 - press) * t)
         .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(height * level).bg(Color::WHITE.with_alpha((0.3 + 0.2 * held) * t)))
         .child_if(t < 0.99, || row().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(WIDTH).center().child(icon(speaker, 15.0, Color::WHITE.with_alpha(1.0 - t))));
-    if glass_on {
-        pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
     let percent = format!("{}%", (level * 100.0).round() as i32);
     row()
         .gap(10.0)
@@ -272,7 +266,7 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .center()
                 .no_shrink()
                 .bg(SURFACE_HOVER.with_alpha(mute_lit))
-                .child(icon(speaker, 14.0, TEXT_SECONDARY.lerp(TEXT, mute_lit))),
+                .child(icon(speaker, 14.0, TEXT_SECONDARY.lerp(*TEXT, mute_lit))),
         )
         .child(
             div()
