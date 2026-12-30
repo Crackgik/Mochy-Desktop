@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-native"
-version = "1.0.8"
+version = "2.0.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
