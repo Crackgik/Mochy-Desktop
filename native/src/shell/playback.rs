@@ -624,6 +624,31 @@ impl Shell {
         }
     }
 
+    // the same song from another source, loaded at the second the old one had reached
+    pub(crate) fn take_over(&mut self, song_id: &str, song: Playable, at: f64) {
+        let was_loaded = self.player.has_song() || self.play.want_now.is_some();
+        let paused = self.player.has_song() && self.player.paused();
+        let loudness = if self.settings.normalize_volume { song.loudness_db } else { None };
+        let listed = self.current.as_ref().and_then(|current| current.duration).map(|length| length as f64);
+        self.stream_meta = Some(song.meta);
+        self.player.load_at(song.buffer, song.duration.or(listed).unwrap_or(0.0), loudness, at);
+        self.player.set_paused(paused);
+        self.reported = None;
+        self.play.stall = None;
+        // loading a song lets go of the one queued behind it, so that one gets fetched again
+        self.play.queued_id = None;
+        self.queued_stream_meta = None;
+        self.play.seek_on_load = None;
+        if self.play.want_now.as_deref() == Some(song_id) {
+            self.play.want_now = None;
+        }
+        // a song left over from last time hasn't really started yet, so its lyrics and the rest start now
+        if let Some(song) = self.current.clone().filter(|_| !was_loaded) {
+            self.begin_song(song);
+        }
+        self.push_player_mirror(true);
+    }
+
     // the radio only replaces a queue that's still just the one song it was asked for
     pub(crate) fn accept_next(&mut self, song_id: String, result: Result<NextResult, String>) {
         self.play.more_pending = false;
@@ -768,6 +793,7 @@ impl Shell {
             return;
         }
         self.keep_session(now);
+        self.tick_play_from(now);
         if self.sleep_timer.tick() {
             if self.steered().is_some() {
                 self.backend.link_remote_command("pause", None);

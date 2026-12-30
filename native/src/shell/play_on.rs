@@ -1,11 +1,11 @@
 // the device output page in the song menu, the volume, where the song plays, this computer or a paired phone it hands the song over to, and which speaker here
 
 use super::settings_prefs::{pref_str, set_pref};
-use super::sheet::{head, TILE, TILE_LIT};
+use super::sheet::head;
 use super::{volume, Shell};
 use crate::audio::OutputChoice;
 use crate::gfx::Color;
-use crate::theme::{bold, font, TEXT};
+use crate::theme::{bold, font, MENU_LIT, MENU_TILE, TEXT};
 use crate::ui::{col, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::hover;
 use mochy_core::link::DeviceView;
@@ -107,7 +107,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
     };
     if let Some(owner) = volume_owner {
         body.push(section("Volume"));
-        body.push(col().w_full().gap(10.0).pad(12.0, 14.0, 14.0, 14.0).radius(16.0).bg(TILE).child(text(owner, bold(13.5, TEXT))).child(volume::bar(shell, ui)));
+        body.push(col().w_full().gap(10.0).pad(12.0, 14.0, 14.0, 14.0).radius(16.0).bg(*MENU_TILE).child(text(owner, bold(13.5, *TEXT))).child(volume::bar(shell, ui)));
     }
 
     body.push(section("Play on"));
@@ -116,7 +116,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
         (None, Some(name)) => format!("{name} · Playing"),
         (None, None) => "Playing".to_string(),
     };
-    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
+    let mut list = col().w_full().radius(16.0).bg(*MENU_TILE).clip();
     list = list.child(place_row(ui, id("po-here"), "volume", here_name, here_detail, steered.is_none(), true));
     for (i, device) in devices.iter().enumerate() {
         let picked = steered.as_ref().is_some_and(|(sid, _, _)| *sid == device.id);
@@ -154,7 +154,7 @@ fn speaker_list<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     // a picked speaker that's unplugged isn't listed, and the default plays until it's back
     let unplugged = picked.as_ref().is_some_and(|p| !shell.play_on.outputs.iter().any(|c| c.id == *p));
     let auto_detail = if unplugged { "Your speaker is unplugged, so this plays until it's back" } else { "Whatever this computer uses" };
-    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
+    let mut list = col().w_full().radius(16.0).bg(*MENU_TILE).clip();
     list = list.child(place_row(ui, id("po-out-auto"), "sparkles", "Automatic".into(), auto_detail.into(), picked.is_none(), true));
     for (i, choice) in shell.play_on.outputs.iter().enumerate() {
         let detail = if in_use.as_deref() == Some(choice.id.as_str()) { "Playing" } else { "Tap to play here" };
@@ -178,7 +178,7 @@ fn place_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, name: String, detail:
         .px(14.0)
         .gap(12.0)
         .align_center()
-        .bg(TILE.lerp(TILE_LIT, lit))
+        .bg(MENU_TILE.lerp(*MENU_LIT, lit))
         .child(icon(glyph, 15.0, Color::WHITE.with_alpha(fade)))
         .child(
             col()
@@ -188,5 +188,5 @@ fn place_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, name: String, detail:
                 .child(text(name, bold(13.5, TEXT.with_alpha(fade))))
                 .child(text(crate::i18n::tr(detail.into()), font(11.5, MUTED))),
         )
-        .child_if(picked, || icon("check", 14.0, TEXT))
+        .child_if(picked, || icon("check", 14.0, *TEXT))
 }
