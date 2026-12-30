@@ -117,7 +117,7 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
     let mut note = None;
     if let Some(err) = shell.integrations.last_error.clone() {
-        note = Some(text(crate::i18n::tr(format!("{err} didn't take the last scrobble. It'll keep trying with the next song.").into()), font(12.5, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 8.0));
+        note = Some(text(crate::i18n::tr(format!("{err} didn't take the last scrobble. It'll keep trying with the next song.").into()), font(12.5, *TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 8.0));
     }
 
     col()
@@ -149,10 +149,10 @@ fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'sta
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
-                .child(row().gap(7.0).align_center().child(text(title, bold(15.5, TEXT))).child_if(live, || div().size(7.0, 7.0).radius(3.5).bg(GREEN)))
-                .child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(1))),
+                .child(row().gap(7.0).align_center().child(text(title, bold(15.5, *TEXT))).child_if(live, || div().size(7.0, 7.0).radius(3.5).bg(GREEN)))
+                .child(text(crate::i18n::tr((line).into()), font(12.5, *TEXT_SECONDARY).lines(1))),
         )
-        .child(icon("chevron", 15.0, TEXT_SECONDARY))
+        .child(icon("chevron", 15.0, *TEXT_SECONDARY))
 }
 
 fn discord_client_missing(shell: &Shell) -> bool {
@@ -200,10 +200,10 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             set_pref(&mut shell.settings, &["integrations", "discord", key], json!(v));
             *dirty = true;
         }
-        lines = lines.child(col().gap(6.0).child(text(label, bold(12.5, TEXT_SECONDARY)).margin(0.0, 0.0, 0.0, 4.0)).child(field));
+        lines = lines.child(col().gap(6.0).child(text(label, bold(12.5, *TEXT_SECONDARY)).margin(0.0, 0.0, 0.0, 4.0)).child(field));
     }
     let tokens = ["{name}", "{artist}", "{album}", "{app}"].iter().fold(row().gap(6.0).wrap(), |r, t| {
-        r.child(row().px(9.0).py(4.0).radius(999.0).bg(Color::WHITE.with_alpha(0.08)).child(text(*t, font(11.5, TEXT_SECONDARY))))
+        r.child(row().px(9.0).py(4.0).radius(999.0).bg(Color::WHITE.with_alpha(0.08)).child(text(*t, font(11.5, *TEXT_SECONDARY))))
     });
     lines = lines.child(tokens);
 
@@ -242,7 +242,7 @@ fn chip<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str, active: bool) -
         .py(8.0)
         .radius(999.0)
         .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.09 + 0.07 * h) })
-        .child(text(label, bold(13.0, if active { Color::BLACK } else { TEXT })))
+        .child(text(label, bold(13.0, if active { Color::BLACK } else { *TEXT })))
 }
 
 // what friends see in discord, the playing song or a stand-in, built from the same activity discord is sent
@@ -303,7 +303,6 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .p(16.0)
         .radius(18.0)
         .bg(DC_CARD)
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
         .child(text(heading, bold(11.5, DC_TEXT).tracking(0.04)).margin(0.0, 0.0, 10.0, 0.0))
         .child(row().w_full().gap(12.0).child(art).child(words))
         .child_opt(bar);
@@ -315,7 +314,7 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         );
     }
     let caption = if shell.current.is_some() { "Live preview" } else { "Preview, with a stand-in song" };
-    col().w_full().gap(8.0).child(card).child(text(caption, font(12.0, TEXT_TERTIARY)).margin(0.0, 0.0, 0.0, 6.0))
+    col().w_full().gap(8.0).child(card).child(text(caption, font(12.0, *TEXT_TERTIARY)).margin(0.0, 0.0, 0.0, 6.0))
 }
 
 fn clock(seconds: f64) -> String {
@@ -346,7 +345,7 @@ fn lastfm_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             .gap(12.0)
             .align_center()
             .child(light_badge("check"))
-            .child(text(crate::i18n::tr(format!("Signed in as {user}").into()), bold(14.0, TEXT)).grow(1.0).min_w(0.0))
+            .child(text(crate::i18n::tr(format!("Signed in as {user}").into()), bold(14.0, *TEXT)).grow(1.0).min_w(0.0))
             .child(action_pill(ui, id("lfm-disconnect"), "Disconnect", true, false))
     };
     let mut keys = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0);
@@ -405,7 +404,7 @@ fn listenbrainz_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .gap(12.0)
                 .align_center()
                 .child(light_badge("check"))
-                .child(text(crate::i18n::tr(format!("Signed in as {user}").into()), bold(14.0, TEXT)).grow(1.0).min_w(0.0))
+                .child(text(crate::i18n::tr(format!("Signed in as {user}").into()), bold(14.0, *TEXT)).grow(1.0).min_w(0.0))
                 .child(action_pill(ui, id("lb-disconnect"), "Disconnect", true, false)),
         )
     };
@@ -450,7 +449,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .child(
             text(
                 "Expose a local Model Context Protocol (MCP) endpoint so AI assistants like Claude, Cursor, or Antigravity can search, manage your queue, and control playback.",
-                font(13.0, TEXT_SECONDARY).line_height(1.45),
+                font(13.0, *TEXT_SECONDARY).line_height(1.45),
             )
             .margin(0.0, 0.0, 6.0, 4.0),
         )
@@ -469,7 +468,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         let mut status_card = card_group()
             .pad(14.0, 14.0, 14.0, 14.0)
             .gap(8.0)
-            .child(text(crate::i18n::tr((status_line).into()), bold(13.5, TEXT)));
+            .child(text(crate::i18n::tr((status_line).into()), bold(13.5, *TEXT)));
 
         if !st.failure.is_empty() {
             status_card = status_card.child(row().child(action_pill(ui, id("mcp-retry"), "Retry", false, false)));
@@ -478,7 +477,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             let suffix = if st.last_failed { crate::i18n::tr_str(" (failed)") } else { "" };
             status_card = status_card.child(text(
                 crate::i18n::tr((format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms)).into()),
-                font(12.5, TEXT_SECONDARY),
+                font(12.5, *TEXT_SECONDARY),
             ));
         }
 
@@ -493,7 +492,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             .gap(10.0)
             .child(text(
                 "All requests stay local on your machine. Paste the setup prompt into your AI assistant and keep Mochy Desktop open while connected.",
-                font(12.5, TEXT_SECONDARY).line_height(1.4),
+                font(12.5, *TEXT_SECONDARY).line_height(1.4),
             ))
             .child(buttons);
 
@@ -503,7 +502,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
                 .map(mochy_core::mcp::mcp_config_json)
                 .unwrap_or_else(|| crate::i18n::tr_str("Could not find Mochy Desktop's executable path.").into());
             setup_card = setup_card
-                .child(text(cfg, font(12.0, TEXT).line_height(1.35)))
+                .child(text(cfg, font(12.0, *TEXT).line_height(1.35)))
                 .child(row().child(action_pill(ui, id("mcp-json"), "Copy JSON config", false, false)));
         }
 
