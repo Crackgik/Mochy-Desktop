@@ -51,8 +51,8 @@ pub(crate) struct ProfilesUi {
     pub(crate) avatar_tex: Option<ImageId>,
     avatar_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     picked_avatar: Option<String>,
-    // cached rotated vertical marquee texture for ProfileIdCard (name, silver, tile_h, image)
-    marquee_tex: Option<(String, bool, f32, ImageId)>,
+    // cached rotated vertical marquee texture for ProfileIdCard (name, tile_h, image)
+    marquee_tex: Option<(String, f32, ImageId)>,
     // android-matched showcase header textures (seamless dot tile & giant MOCHY column)
     dots_tex: Option<ImageId>,
     giant_tex: Option<(f32, f32, ImageId)>,
@@ -77,7 +77,7 @@ impl ProfilesUi {
         gpu: &Gpu,
         renderer: &mut Renderer,
         settings: &mochy_core::library::AppSettings,
-        marquee_wanted: Option<(String, bool)>,
+        marquee_wanted: Option<String>,
     ) {
         if let Some(rx) = &self.avatar_rx {
             if let Ok(picked) = rx.try_recv() {
@@ -103,35 +103,24 @@ impl ProfilesUi {
             self.avatar_path = desired_path;
         }
 
-        if let Some((name, silver)) = marquee_wanted {
-            let needs_rebuild = match &self.marquee_tex {
-                Some((cur_name, cur_silver, _, _)) => cur_name != &name || *cur_silver != silver,
-                None => true,
-            };
-            if needs_rebuild {
-                if let Some((_, _, _, old)) = self.marquee_tex.take() {
-                    renderer.remove_image(old);
-                }
-                if let Some((tile_h, tex)) = upload_marquee_tile(gpu, renderer, &name, silver) {
-                    self.marquee_tex = Some((name, silver, tile_h, tex));
-                }
+        let Some(name) = marquee_wanted else { return };
+        if self.marquee_tex.as_ref().is_none_or(|(drawn, _, _)| *drawn != name) {
+            if let Some((_, _, old)) = self.marquee_tex.take() {
+                renderer.remove_image(old);
             }
-            if !silver {
-                if self.dots_tex.is_none() {
-                    self.dots_tex = Some(upload_dots_tile(gpu, renderer));
-                }
-                if self.giant_tex.is_none() {
-                    self.giant_tex = Some(upload_giant_tile(gpu, renderer));
-                }
-            }
+            let (tile_h, tex) = upload_marquee_tile(gpu, renderer, &name);
+            self.marquee_tex = Some((name, tile_h, tex));
+        }
+        if self.dots_tex.is_none() {
+            self.dots_tex = Some(upload_dots_tile(gpu, renderer));
+        }
+        if self.giant_tex.is_none() {
+            self.giant_tex = Some(upload_giant_tile(gpu, renderer));
         }
     }
 
-    pub(crate) fn marquee_for(&self, name: &str, silver: bool) -> Option<(ImageId, f32)> {
-        self.marquee_tex
-            .as_ref()
-            .filter(|(n, s, _, _)| n == name && *s == silver)
-            .map(|(_, _, h, id)| (*id, *h))
+    fn marquee_for(&self, name: &str) -> Option<(ImageId, f32)> {
+        self.marquee_tex.as_ref().filter(|(drawn, _, _)| drawn == name).map(|(_, h, id)| (*id, *h))
     }
 }
 
@@ -271,20 +260,15 @@ fn rasterize_rotated_text_rgba(phrase: &str, strip_w: f32, font_px_1x: f32, line
     (pw, ph, tile_h, rgba)
 }
 
-fn rasterize_rotated_marquee_rgba(name: &str, silver: bool) -> (u32, u32, f32, Vec<u8>) {
+fn rasterize_rotated_marquee_rgba(name: &str) -> (u32, u32, f32, Vec<u8>) {
     let display = if name.trim().is_empty() { crate::i18n::tr_str("LISTENER") } else { name.trim() };
     let phrase = if crate::i18n::current_language() == crate::i18n::Language::Spanish { format!("TARJETA DE {display}   ·   ") } else { format!("{}'s CARD   ·   ", display) };
-    let fg = if silver {
-        Color::rgba(43.0 / 255.0, 43.0 / 255.0, 48.0 / 255.0, 0.78)
-    } else {
-        Color::hex(0x8a8a8a)
-    };
-    rasterize_rotated_text_rgba(&phrase, 48.0, 16.5, 22.0, fg, 2.0)
+    rasterize_rotated_text_rgba(&phrase, 48.0, 16.5, 22.0, Color::hex(0x8a8a8a), 2.0)
 }
 
-pub(crate) fn upload_marquee_tile(gpu: &Gpu, renderer: &mut Renderer, name: &str, silver: bool) -> Option<(f32, ImageId)> {
-    let (pw, ph, tile_h, rgba) = rasterize_rotated_marquee_rgba(name, silver);
-    Some((tile_h, renderer.upload_image_premul(gpu, pw, ph, &rgba)))
+fn upload_marquee_tile(gpu: &Gpu, renderer: &mut Renderer, name: &str) -> (f32, ImageId) {
+    let (pw, ph, tile_h, rgba) = rasterize_rotated_marquee_rgba(name);
+    (tile_h, renderer.upload_image_premul(gpu, pw, ph, &rgba))
 }
 
 // 170px seamless tile of Android's 17dp dot grid (1.3dp anti-aliased dots in HeaderDots #262626)
@@ -348,7 +332,6 @@ pub(crate) struct IdCardProps<'a> {
     pub avatar: Option<ImageId>,
     pub avatar_click_id: Option<Id>,
     pub marquee: Option<(ImageId, f32)>,
-    pub silver: bool,
     pub show_edit_hint: bool,
     pub edit_name: Option<&'a mut String>,
     pub width: f32,
@@ -368,62 +351,30 @@ fn mini_icon_btn<'a>(ui: &mut Ui, btn_id: Id, ic: &'static str, bg: Color, fg: C
         .child(icon(ic, 11.0, fg))
 }
 
-// mobile-matched 1.89:1 Profile ID Card (dark in Settings -> Profiles, brushed silver in Onboarding Welcome)
+// the profile card in settings, the same shape as the phone's
 pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, CardEdits) {
-    let silver = props.silver;
     let width = if props.width > 0.0 { props.width } else { 400.0 };
     let height = (width / 1.89).round();
     let strip_w = (width * 40.0 / 332.0).round();
     let unit = width / 332.0;
-    let primary = if silver { Color::hex(0x111114) } else { Color::WHITE };
-    let muted = if silver { Color::hex(0x3a3a40) } else { Color::hex(0xb5b5b5) };
-    let avatar_bg = if silver { Color::hex(0x5a5a60) } else { Color::hex(0x4f4f4f) };
-    let strip_bg = if silver { Color::BLACK.with_alpha(0.18) } else { Color::hex(0x1b1b1b) };
+    let primary = Color::WHITE;
+    let muted = Color::hex(0xb5b5b5);
+    let avatar_bg = Color::hex(0x4f4f4f);
+    let strip_bg = Color::hex(0x1b1b1b);
     let radius = 22.0;
 
     let backdrop = paint(move |p: &mut Painter<'_>, r: Rect| {
-        if silver {
-            p.scene.fill(
-                r,
-                radius,
-                Fill::Linear {
-                    from: (r.x, r.y),
-                    to: (r.right(), r.bottom()),
-                    start: Color::hex(0xbfc1c6),
-                    end: Color::hex(0x9c9ea5),
-                },
-            );
-            p.scene.fill(
-                r,
-                radius,
-                Fill::Linear {
-                    from: (r.x + r.w * 0.12, r.y),
-                    to: (r.x + r.w * 0.65, r.bottom()),
-                    start: Color::hex(0xe9eaee).with_alpha(0.58),
-                    end: Color::hex(0xa9abb2).with_alpha(0.28),
-                },
-            );
-            // subtle brushed metallic sheen lines inside the card
-            p.scene.push_clip(r, radius);
-            let mut y = r.y + 4.0;
-            while y < r.bottom() {
-                p.scene.fill(Rect::new(r.x, y, r.w, 1.0), 0.0, Color::WHITE.with_alpha(0.03));
-                y += 4.0;
-            }
-            p.scene.pop_clip();
-        } else {
-            p.scene.fill(r, radius, Color::hex(0x2f2f2f));
-            p.scene.fill(
-                r,
-                radius,
-                Fill::Linear {
-                    from: (r.x, r.y),
-                    to: (r.x, r.bottom()),
-                    start: Color::WHITE.with_alpha(0.045),
-                    end: Color::TRANSPARENT,
-                },
-            );
-        }
+        p.scene.fill(r, radius, Color::hex(0x2f2f2f));
+        p.scene.fill(
+            r,
+            radius,
+            Fill::Linear {
+                from: (r.x, r.y),
+                to: (r.x, r.bottom()),
+                start: Color::WHITE.with_alpha(0.045),
+                end: Color::TRANSPARENT,
+            },
+        );
     })
     .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
@@ -572,7 +523,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
         .h(height)
         .radius(radius)
         .clip()
-        .stroke(1.0, Color::WHITE.with_alpha(if silver { 0.34 } else { 0.08 }))
+        .stroke(1.0, Color::WHITE.with_alpha(0.08))
         .child(backdrop)
         .child(left)
         .child(stub);
@@ -580,7 +531,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
 }
 
 impl Shell {
-    // the home greets with the active profile's name, the one the profile page shows and renaming changes, and with onboarding's name or the computer's when it has none
+    // the home greets with the active profile's name, the one the profile page shows and renaming changes, and with the one from setup or the computer's when it has none
     pub(crate) fn refresh_greeting(&mut self) {
         let name = self.profiles.active().map(|p| p.name.trim().to_string()).filter(|n| !n.is_empty());
         let name = name.unwrap_or_else(|| super::settings_prefs::profile_name(&self.settings));
@@ -655,8 +606,8 @@ impl Shell {
             self.toast(message);
             return;
         }
-        match std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--wait-instance").spawn()) {
-            Ok(Ok(_)) => self.window_request = Some(super::WindowRequest::Quit),
+        match crate::system::reopen(&[]) {
+            Ok(()) => self.window_request = Some(super::WindowRequest::Quit),
             _ => self.toast("Close and open Mochy again to switch profiles.".into()),
         }
     }
@@ -726,10 +677,10 @@ pub(super) fn draw_gate(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_
                         .align_center()
                         .scale(press)
                         .child(avatar(p, 120.0).shadow(14.0 + 10.0 * lit, 40.0, Color::BLACK.with_alpha(0.5)).stroke(3.0, Color::WHITE.with_alpha(0.7 * lit)))
-                        .child(row().gap(6.0).align_center().child(text(p.name.clone(), bold(17.0, Color::WHITE.with_alpha(0.75 + 0.25 * lit)).lines(1))).child_if(p.locked(), || icon("lock", 13.0, TEXT_SECONDARY))),
+                        .child(row().gap(6.0).align_center().child(text(p.name.clone(), bold(17.0, Color::WHITE.with_alpha(0.75 + 0.25 * lit)).lines(1))).child_if(p.locked(), || icon("lock", 13.0, *TEXT_SECONDARY))),
                 );
             }
-            col().gap(42.0).align_center().child(text("Who's listening?", bold(46.0, TEXT).tracking(-0.05))).child(cards)
+            col().gap(42.0).align_center().child(text("Who's listening?", bold(46.0, *TEXT).tracking(-0.05))).child(cards)
         }
     };
     let layer = col().id(id("gate-cover")).w_full().h_full().center().opacity(open).scale(1.0 + 0.04 * (1.0 - open)).child(content);
@@ -773,7 +724,7 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
     let key = |ui: &mut Ui, me: Id, label: &'static str| {
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.04, 0.9);
-        row().id(me).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.1 * lit)).scale(press).child(text(label, bold(26.0, TEXT)))
+        row().id(me).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.1 * lit)).scale(press).child(text(label, bold(26.0, *TEXT)))
     };
     const LABELS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
     let mut pad = col().gap(16.0);
@@ -790,7 +741,7 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
             .gap(22.0)
             .child(div().size(72.0, 72.0))
             .child(key(ui, id_at("pin-key", 0), "0"))
-            .child(row().id(id("pin-del")).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.06 * del_lit)).child(icon("arrowLeft", 20.0, TEXT))),
+            .child(row().id(id("pin-del")).size(72.0, 72.0).radius(36.0).center().bg(Color::WHITE.with_alpha(0.06 * del_lit)).child(icon("arrowLeft", 20.0, *TEXT))),
     );
     let note = shell.profiles.note.clone().unwrap_or_else(|| if shell.profiles.checking { "Checking...".into() } else { format!("Enter {}'s passcode", p.name) });
     let cancel_lit = hover(ui, id("pin-cancel"));
@@ -798,10 +749,10 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
         .gap(22.0)
         .align_center()
         .child(avatar(p, 88.0))
-        .child(text(crate::i18n::tr(note.into()), font(15.0, if shell.profiles.note.is_some() { Color::hex(0xff8a80) } else { TEXT_SECONDARY })))
+        .child(text(crate::i18n::tr(note.into()), font(15.0, if shell.profiles.note.is_some() { Color::hex(0xff8a80) } else { *TEXT_SECONDARY })))
         .child(dots)
         .child(pad.margin(10.0, 0.0, 0.0, 0.0))
-        .child(row().id(id("pin-cancel")).px(16.0).py(8.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06 * cancel_lit)).child(text("Back", bold(14.0, TEXT_SECONDARY))))
+        .child(row().id(id("pin-cancel")).px(16.0).py(8.0).radius(999.0).bg(Color::WHITE.with_alpha(0.06 * cancel_lit)).child(text("Back", bold(14.0, *TEXT_SECONDARY))))
 }
 
 fn apply_profile_name(shell: &mut Shell, me: Option<&Profile>, name: String, dirty: &mut bool) {
@@ -856,7 +807,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let card_number = profile_card_number(&shell.settings);
     let joined_label = profile_joined_label(&shell.settings);
     let anim = animations_enabled(&shell.settings);
-    let marquee = shell.profiles.marquee_for(&card_name, false);
+    let marquee = shell.profiles.marquee_for(&card_name);
 
     let greeting_name = if card_name.trim().is_empty() { crate::i18n::tr_str("friend").to_string() } else { card_name.trim().to_string() };
     let dots_tex = shell.profiles.dots_tex;
@@ -879,7 +830,6 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             avatar: shell.profiles.avatar_tex,
             avatar_click_id: Some(id("pf-card-avatar")),
             marquee,
-            silver: false,
             show_edit_hint: true,
             edit_name: editing_name.as_mut(),
             width: 400.0,
@@ -950,7 +900,6 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .pad(22.0, 22.0, 20.0, 22.0)
         .gap(16.0)
         .margin(0.0, 0.0, 18.0, 0.0)
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
         .child(header_bg)
         .child(
             row()
@@ -958,7 +907,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .align_center()
                 .gap(10.0)
                 .child(icon("mochy", 22.0, Color::WHITE))
-                .child(text(crate::i18n::tr((format!("Hey, {greeting_name}!")).into()).into_owned(), bold(22.0, TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
+                .child(text(crate::i18n::tr((format!("Hey, {greeting_name}!")).into()).into_owned(), bold(22.0, *TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
         .child_opt(sync_action);
@@ -997,7 +946,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .gap(14.0)
             .align_center()
             .child(avatar(p, 40.0))
-            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, TEXT).lines(1))).child_if(!status.is_empty(), || text(crate::i18n::tr((status).into()), font(12.5, TEXT_SECONDARY))));
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, *TEXT).lines(1))).child_if(!status.is_empty(), || text(crate::i18n::tr((status).into()), font(12.5, *TEXT_SECONDARY))));
         if !here {
             r = r.child(action_pill(ui, switch, "Switch", false, false));
             if p.id != mochy_core::profiles::PRIMARY {
@@ -1080,7 +1029,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(mine)
         .child(section_title("Add someone"))
         .child(add)
-        .child(text("Each profile has its own library, settings, logins and paired devices.", font(12.5, TEXT_TERTIARY)).margin(10.0, 0.0, 0.0, 8.0))
+        .child(text("Each profile has its own library, settings, logins and paired devices.", font(12.5, *TEXT_TERTIARY)).margin(10.0, 0.0, 0.0, 8.0))
 }
 
 #[cfg(test)]
@@ -1089,7 +1038,7 @@ mod tests {
 
     #[test]
     fn rotated_marquee_rasterizes_pixels_with_embedded_inter() {
-        let (pw, ph, tile_h, rgba) = rasterize_rotated_marquee_rgba("Kuldip", false);
+        let (pw, ph, tile_h, rgba) = rasterize_rotated_marquee_rgba("Kuldip");
         assert_eq!(pw, 96);
         assert!(ph >= 160);
         assert!(tile_h >= 80.0);
