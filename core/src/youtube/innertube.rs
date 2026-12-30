@@ -1,5 +1,7 @@
+use super::wish::Wish;
 use crate::youtube::client::YouTubeClient;
 use crate::youtube::json::Json;
+use crate::youtube::links::Link;
 use crate::youtube::models::*;
 use crate::youtube::proxy;
 use crate::youtube::renderers;
@@ -125,7 +127,7 @@ impl InnerTube {
             .find(|s| s.starts_with("Cgt") || s.starts_with("Cgs"))
     }
 
-    async fn visitor_for(&self, client: &YouTubeClient) -> Option<String> {
+    pub(super) async fn visitor_for(&self, client: &YouTubeClient) -> Option<String> {
         if !client.own_visitor_id {
             return self.ensure_visitor_data().await;
         }
@@ -143,11 +145,18 @@ impl InnerTube {
         Some(visitor)
     }
 
-    async fn reset_visitor_for(&self, client: &YouTubeClient) {
+    // drops a session that turned out bad, unless another song already swapped it for a new one
+    pub(super) async fn forget_visitor(&self, client: &YouTubeClient, bad: Option<&str>) {
         if client.own_visitor_id {
-            self.own_visitor_ids.write().await.remove(client.name);
-        } else {
-            self.reset_visitor_data().await;
+            let mut ids = self.own_visitor_ids.write().await;
+            if ids.get(client.name).map(String::as_str) == bad {
+                ids.remove(client.name);
+            }
+            return;
+        }
+        let mut shared = self.visitor_data.write().await;
+        if shared.as_deref() == bad {
+            *shared = None;
         }
     }
 
@@ -174,7 +183,7 @@ impl InnerTube {
         self.post_inner(http, endpoint, client, body, query, visitor.as_deref()).await
     }
 
-    async fn post_inner(
+    pub(super) async fn post_inner(
         &self,
         http: &Client,
         endpoint: &str,
@@ -1161,83 +1170,51 @@ impl InnerTube {
             .text())
     }
 
-    pub async fn stream(
-        &self,
-        video_id: &str,
-        prefer_high_quality: bool,
-    ) -> Result<StreamInfo, String> {
-        self.stream_with_quality(video_id, prefer_high_quality, None).await
-    }
-
-    pub async fn stream_with_quality(
-        &self,
-        video_id: &str,
-        prefer_high_quality: bool,
-        quality: Option<&str>,
-    ) -> Result<StreamInfo, String> {
+    pub async fn stream(&self, video_id: &str, wish: &Wish) -> Result<StreamInfo, String> {
+        let key = wish.key(video_id);
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        if let Some(cached) = self.stream_cache.read().await.get(video_id).cloned() {
+        if let Some(cached) = self.stream_cache.read().await.get(&key).cloned() {
             if cached.expires_at_unix > now_unix {
                 return Ok(cached);
             }
         }
 
-        let mut reasons = Vec::new();
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
         let port = self.get_proxy_port().await;
-
-        for client in &clients {
-            let response = match self.player_with_retry(client, video_id).await {
-                Ok(r) => r,
-                Err(reason) => {
-                    reasons.push(format!("{}: {}", client.name, reason));
-                    continue;
-                }
-            };
-
-            let Some((mut info, size, init_end)) =
-                self.pick_stream(&response, client, prefer_high_quality, quality, video_id, port)
-            else {
-                reasons.push(format!("{}: no playable stream found", client.name));
-                continue;
-            };
-            let (whole, patched_init) = tokio::join!(
-                self.serves_whole_song(&info, size),
-                self.fetch_patched_init(&info, init_end)
-            );
-            if !whole {
-                reasons.push(format!("{}: only serves the start of the song", client.name));
-                continue;
-            }
-            info.patched_init = patched_init;
-            // prune expired links and cap the cache so long sessions never pile up stream entries
-            let mut cache = self.stream_cache.write().await;
-            cache.retain(|_, v| v.expires_at_unix > now_unix);
-            while cache.len() >= 48 {
-                let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
-                    break;
-                };
-                cache.remove(&oldest);
-            }
-            cache.insert(video_id.to_string(), info.clone());
-            return Ok(info);
+        let (mut info, init_end) = self
+            .playable_link(video_id, |response, client| {
+                let (info, size, init_end) = self.pick_stream(response, client, wish, video_id, port)?;
+                let link = Link { url: info.url.clone(), headers: info.headers.clone(), size };
+                Some(((info, init_end), link))
+            })
+            .await?;
+        // only the proxy for webviews needs the patched start, so without one running that download is skipped
+        if port != 0 {
+            info.patched_init = self.fetch_patched_init(&info, init_end).await;
         }
-
-        Err(reasons
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "Couldn't play this song.".to_string()))
+        // prune expired links and cap the cache so long sessions never pile up stream entries
+        let mut cache = self.stream_cache.write().await;
+        cache.retain(|_, v| v.expires_at_unix > now_unix);
+        while cache.len() >= 48 {
+            let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+        cache.insert(key, info.clone());
+        Ok(info)
     }
 
     pub async fn cached_stream(&self, video_id: &str) -> Option<StreamInfo> {
-        self.stream_cache.read().await.get(video_id).cloned()
+        let start = format!("{video_id}|");
+        self.stream_cache.read().await.iter().find(|(key, _)| key.starts_with(&start)).map(|(_, info)| info.clone())
     }
 
     pub async fn invalidate_stream(&self, video_id: &str) {
-        self.stream_cache.write().await.remove(video_id);
+        let start = format!("{video_id}|");
+        self.stream_cache.write().await.retain(|key, _| !key.starts_with(&start));
     }
 
     pub async fn stream_cache_len(&self) -> usize {
@@ -1249,63 +1226,6 @@ impl InnerTube {
         let n = guard.len();
         guard.clear();
         n
-    }
-
-    // one client's player answer, retrying once with a fresh visitor id if youtube raises a bot check
-    async fn player_with_retry(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
-        let answer = self.player(client, video_id).await;
-        if let Err(ref reason) = answer {
-            let lower = reason.to_lowercase();
-            if lower.contains("not a bot") || lower.contains("login_required") {
-                self.reset_visitor_for(client).await;
-                return self.player(client, video_id).await;
-            }
-        }
-        answer
-    }
-
-    // one client's player answer, or youtube's reason when it won't play the song for that client
-    async fn player(&self, client: &YouTubeClient, video_id: &str) -> Result<Json, String> {
-        let response = self
-            .post_with(
-                &self.play_http(),
-                "player",
-                client,
-                json!({
-                    "videoId": video_id,
-                    "contentCheckOk": true,
-                    "racyCheckOk": true,
-                }),
-                &[],
-            )
-            .await?;
-        let playability = response.get("playabilityStatus");
-        let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
-        if status != "OK" {
-            return Err(playability.get("reason").string().unwrap_or(status));
-        }
-        Ok(response)
-    }
-
-    // ipad links answer 403 past their first megabyte, and webkit then plays silence until the song's full length
-    async fn serves_whole_song(&self, info: &StreamInfo, size: Option<u64>) -> bool {
-        // without a size, ask well past that first megabyte, where a song shorter than that answers 416
-        let (byte, size_known) = match size {
-            Some(s) if s > 1 => (s - 1, true),
-            _ => (2 * 1024 * 1024, false),
-        };
-        let mut req = self
-            .play_http()
-            .get(&info.url)
-            .header("Range", format!("bytes={}-{}", byte, byte))
-            .timeout(Duration::from_secs(8));
-        for (k, v) in &info.headers {
-            req = req.header(k, v);
-        }
-        match req.send().await {
-            Ok(resp) => resp.status().is_success() || (!size_known && resp.status().as_u16() == 416),
-            Err(_) => false,
-        }
     }
 
     // fetch the fMP4 init segment (ftyp + moov) and zero its header durations so CoreMedia doesn't double-count them
@@ -1343,8 +1263,7 @@ impl InnerTube {
         &self,
         response: &Json,
         client: &YouTubeClient,
-        prefer_high_quality: bool,
-        quality: Option<&str>,
+        wish: &Wish,
         video_id: &str,
         proxy_port: u16,
     ) -> Option<(StreamInfo, Option<u64>, Option<u64>)> {
@@ -1361,7 +1280,7 @@ impl InnerTube {
             .get("loudnessDb")
             .double();
 
-        let mut audio: Vec<&Json> = streaming
+        let audio: Vec<&Json> = streaming
             .get("adaptiveFormats")
             .array()
             .iter()
@@ -1372,51 +1291,7 @@ impl InnerTube {
             })
             .collect();
 
-        // aac in mp4 wins whenever there is one, and webm opus is only the fallback for a client that offers no mp4
-        audio.sort_by_key(|f| {
-            let is_mp4 = f
-                .get("mimeType")
-                .string()
-                .unwrap_or_default()
-                .starts_with("audio/mp4");
-            let bitrate = f.get("bitrate").int().unwrap_or(0);
-            (if is_mp4 { 1 } else { 0 }, bitrate)
-        });
-
-        let tier = quality.unwrap_or(if prefer_high_quality { "high" } else { "low" });
-        let format: &Json = match tier {
-            "low" => audio
-                .iter()
-                .copied()
-                .filter(|f| f.get("mimeType").string().unwrap_or_default().starts_with("audio/mp4"))
-                .min_by_key(|f| f.get("bitrate").int().unwrap_or(i64::MAX))
-                .or_else(|| audio.first().copied()),
-            "medium" => {
-                let mp4s: Vec<&Json> = audio
-                    .iter()
-                    .copied()
-                    .filter(|f| f.get("mimeType").string().unwrap_or_default().starts_with("audio/mp4"))
-                    .collect();
-                mp4s.iter()
-                    .rev()
-                    .copied()
-                    .find(|f| f.get("bitrate").int().unwrap_or(0) <= 145_000)
-                    .or_else(|| mp4s.first().copied())
-                    .or_else(|| audio.first().copied())
-            }
-            _ => {
-                if prefer_high_quality || tier == "high" || tier == "auto" {
-                    audio.last().copied()
-                } else {
-                    audio
-                        .iter()
-                        .copied()
-                        .find(|f| f.get("mimeType").string().unwrap_or_default().starts_with("audio/mp4"))
-                        .or_else(|| audio.first().copied())
-                }
-            }
-        }?;
-
+        let format = wish.pick(&audio)?;
         let url = format.get("url").string()?;
         let mime = format.get("mimeType").string().unwrap_or_default();
         let codec = if mime.starts_with("audio/mp4") {
@@ -1514,15 +1389,12 @@ impl InnerTube {
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
     pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
         let max_height = if high_quality { 720 } else { 480 };
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
-        for client in &clients {
-            let Ok(response) = self.player_with_retry(client, video_id).await else { continue };
-            let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height) else { continue };
-            if self.serves_whole_url(&picked.url, &picked.headers, picked.content_length).await {
-                return Ok(picked);
-            }
-        }
-        Err("Couldn't find a playable H.264 video stream.".into())
+        self.playable_link(video_id, |response, client| {
+            let picked = self.pick_video_stream(response, client, video_id, max_height)?;
+            let link = Link { url: picked.url.clone(), headers: picked.headers.clone(), size: picked.content_length };
+            Some((picked, link))
+        })
+        .await
     }
 
     fn pick_video_stream(
@@ -1551,11 +1423,10 @@ impl InnerTube {
         }
         // prefer the sharpest stream up to max_height, falling back to the smallest available above it
         h264.sort_by_key(|(h, br, _)| (*h, *br));
-        let chosen = h264
-            .iter()
-            .rev()
-            .find(|(h, _, _)| *h <= max_height)
-            .or_else(|| h264.first())?;
+        // a 60 fps video gives the built in decoder half the time per frame, so a smaller 30 fps one plays smoother
+        let is_calm = |f: &Json| f.get("fps").int().unwrap_or(30) <= 30;
+        let fits = |calm: bool| h264.iter().rev().find(|(h, _, f)| *h <= max_height && (!calm || is_calm(f)));
+        let chosen = fits(true).or_else(|| fits(false)).or_else(|| h264.first())?;
         let f = &chosen.2;
         let url = f.get("url").string()?;
         let width = f.get("width").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
@@ -1584,26 +1455,6 @@ impl InnerTube {
             content_length: f.get("contentLength").int().and_then(|v| u64::try_from(v).ok()),
             duration,
         })
-    }
-
-    // checks that a stream url serves bytes near the end instead of cutting off after the first megabyte
-    async fn serves_whole_url(&self, url: &str, headers: &HashMap<String, String>, size: Option<u64>) -> bool {
-        let (byte, size_known) = match size {
-            Some(s) if s > 1 => (s - 1, true),
-            _ => (2 * 1024 * 1024, false),
-        };
-        let mut req = self
-            .http
-            .get(url)
-            .header("Range", format!("bytes={byte}-{byte}"))
-            .timeout(Duration::from_secs(8));
-        for (k, v) in headers {
-            req = req.header(k, v);
-        }
-        match req.send().await {
-            Ok(resp) => resp.status().is_success() || (!size_known && resp.status().as_u16() == 416),
-            Err(_) => false,
-        }
     }
 
     pub async fn transcript(&self, video_id: &str) -> Result<Option<String>, String> {
@@ -1998,7 +1849,7 @@ mod stream_format_tests {
 }
 
 // strips bracketed tags like official video and folds case for loose title matching
-fn fold_match(raw: &str) -> String {
+pub(super) fn fold_match(raw: &str) -> String {
     let mut s = raw.to_lowercase();
     for (open, close) in [('(', ')'), ('[', ']')] {
         while let (Some(a), Some(b)) = (s.find(open), s.find(close)) {
@@ -2017,7 +1868,7 @@ fn fold_match(raw: &str) -> String {
         .join(" ")
 }
 
-fn split_artists(raw: &str) -> Vec<String> {
+pub(super) fn split_artists(raw: &str) -> Vec<String> {
     let lower = raw
         .to_lowercase()
         .replace(" feat. ", ",")
@@ -2045,11 +1896,11 @@ mod tests {
     async fn live_stream_link_after_a_fresh_start() {
         let innertube = InnerTube::new();
         let id = "dQw4w9WgXcQ";
-        innertube.stream(id, false).await.expect("a link before starting fresh");
+        innertube.stream(id, &Wish::default()).await.expect("a link before starting fresh");
         assert!(innertube.cached_stream(id).await.is_some());
         innertube.recover().await;
         assert!(innertube.cached_stream(id).await.is_none());
-        let info = innertube.stream(id, false).await.expect("a link after starting fresh");
+        let info = innertube.stream(id, &Wish::default()).await.expect("a link after starting fresh");
         let mut first_bytes = innertube.play_http().get(&info.url).header("Range", "bytes=0-1023");
         for (k, v) in &info.headers {
             first_bytes = first_bytes.header(k, v);
