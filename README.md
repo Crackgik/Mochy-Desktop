@@ -76,6 +76,10 @@ Animated album covers are decoded by `ffmpeg`. Without it, covers stay still and
 
 A: Nope, Mochy Desktop works on its own. If you do have Mochy on your phone, pair them in Settings → Device integration and they keep each other in sync.
 
+**Q: Can I change how Mochy looks?**
+
+A: Yep, all of it. Go to Settings → Modules → Looks, pick one or press **Make my own copy** and edit it like CSS. [How to make a module](modules/README.md) has everything you can change.
+
 **Q: My Mac says Mochy can't be opened because it can't check it for malware**
 
 A: Mochy isn't notarized by Apple (that costs money every year). Open System Settings → Privacy & Security, scroll down and press **Open Anyway** next to Mochy. You only do this once.
