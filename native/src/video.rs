@@ -1,10 +1,12 @@
 // pure rust hls and mp4 video downloader, iso bmff demuxer and h.264 decoder for animated covers, artist banners and youtube music videos on every platform
 
 use crate::backend::Wake;
+use crate::canvas::{LiveBackdrop, SoftBlur};
 use crate::gfx::{Gpu, ImageId, Renderer};
 use mochy_core::youtube::models::VideoStreamInfo;
-use rust_h264::decoder::{ChromaFormat, Frame, OrderedDecoder};
-use rust_h264::nal::{parse_avcc, parse_avcc_config};
+use crate::h264::{shown_places, H264Decoder};
+use rust_h264::decoder::{ChromaFormat, Frame};
+use rust_h264::nal::parse_avcc_config;
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +17,6 @@ use std::time::{Duration, Instant};
 // keeps single clip downloads bounded so a bad playlist can never fill disk or ram
 const MAX_CLIP_BYTES: usize = 36 * 1024 * 1024;
 const MAX_PLAYLIST_SECS: f64 = 30.0;
-const H264_REORDER_DEPTH: usize = 6;
 const HIBERNATE_AFTER: Duration = Duration::from_secs(2);
 
 // double buffered rgba slot so video threads hand frames to the gpu with zero per frame heap allocations
@@ -46,6 +47,22 @@ impl FrameSlot {
         }
     }
 
+    // Keep the decoder lock free while the GPU copies a frame.
+    pub(crate) fn upload(slot: &Mutex<Self>, gpu: &Gpu, renderer: &mut Renderer, texture: &mut Option<ImageId>, w: u32, h: u32) -> Option<ImageId> {
+        let frame = slot.lock().ok().and_then(|mut s| s.take_ready());
+        if let Some(rgba) = frame {
+            if let Some(id) = *texture {
+                renderer.update_image_premul(gpu, id, w, h, &rgba);
+            } else {
+                *texture = Some(renderer.upload_image_premul(gpu, w, h, &rgba));
+            }
+            if let Ok(mut s) = slot.lock() {
+                s.recycle(rgba);
+            }
+        }
+        *texture
+    }
+
     // frees both frame buffers when the decoder sleeps so offscreen covers hold no rgba memory
     pub(crate) fn clear(&mut self) {
         self.ready = None;
@@ -65,6 +82,8 @@ pub(crate) struct Sample {
     pub offset: usize,
     pub size: usize,
     pub duration: u32,
+    // how long after its turn to decode the frame is shown, since some lean on a frame that comes later
+    pub shown_late: i32,
 }
 
 // parsed h.264 video track ready for looping decode without copying sample bytes
@@ -245,6 +264,7 @@ fn parse_mdhd_timescale(payload: &[u8]) -> Option<u32> {
 fn parse_stbl(stbl: &[u8]) -> (Option<Vec<u8>>, Vec<Sample>) {
     let mut avcc = None;
     let mut stts: Vec<(u32, u32)> = Vec::new();
+    let mut ctts: Vec<(u32, i32)> = Vec::new();
     let mut stsc: Vec<(u32, u32)> = Vec::new();
     let mut sizes: Vec<u32> = Vec::new();
     let mut chunk_offsets: Vec<u64> = Vec::new();
@@ -272,6 +292,10 @@ fn parse_stbl(stbl: &[u8]) -> (Option<Vec<u8>>, Vec<Sample>) {
                     let o = 8 + i * 8;
                     stts.push((u32_be(&b.payload[o..o + 4]), u32_be(&b.payload[o + 4..o + 8])));
                 }
+            }
+            b"ctts" if b.payload.len() >= 8 => {
+                let count = u32_be(&b.payload[4..8]) as usize;
+                ctts = b.payload[8..].chunks_exact(8).take(count).map(|entry| (u32_be(&entry[..4]), u32_be(&entry[4..]) as i32)).collect();
             }
             b"stsc" if b.payload.len() >= 8 => {
                 let count = u32_be(&b.payload[4..8]) as usize;
@@ -335,6 +359,7 @@ fn parse_stbl(stbl: &[u8]) -> (Option<Vec<u8>>, Vec<Sample>) {
         }
     };
 
+    let mut late = ctts.iter().flat_map(|&(count, late)| std::iter::repeat_n(late, count as usize));
     let mut out = Vec::with_capacity(sizes.len());
     let mut sample_idx = 0usize;
     for (ci, &chunk_off) in chunk_offsets.iter().enumerate() {
@@ -348,7 +373,7 @@ fn parse_stbl(stbl: &[u8]) -> (Option<Vec<u8>>, Vec<Sample>) {
         for _ in 0..per_chunk {
             let Some(&sz) = sizes.get(sample_idx) else { break };
             let dur = next_dur();
-            out.push(Sample { offset: cursor, size: sz as usize, duration: dur });
+            out.push(Sample { offset: cursor, size: sz as usize, duration: dur, shown_late: late.next().unwrap_or(0) });
             cursor = cursor.saturating_add(sz as usize);
             sample_idx += 1;
         }
@@ -435,6 +460,7 @@ fn parse_moof(
             for _ in 0..count {
                 let mut dur = def_dur;
                 let mut sz = def_size;
+                let mut late = 0;
                 if flags & 0x000100 != 0 {
                     if p + 4 > trun.len() {
                         break;
@@ -453,11 +479,12 @@ fn parse_moof(
                     p = p.saturating_add(4);
                 }
                 if flags & 0x000800 != 0 {
+                    late = trun.get(p..p + 4).map_or(0, |b| u32_be(b) as i32);
                     p = p.saturating_add(4);
                 }
                 let end = cursor.saturating_add(sz as usize);
                 if sz > 0 && end <= file_len {
-                    out.push(Sample { offset: cursor, size: sz as usize, duration: dur });
+                    out.push(Sample { offset: cursor, size: sz as usize, duration: dur, shown_late: late });
                 }
                 cursor = end;
             }
@@ -766,8 +793,8 @@ pub(crate) struct PureH264Loop {
     file_len: usize,
     sample_buf: Vec<u8>,
     track: Mp4Track,
-    length_size: usize,
-    decoder: Option<OrderedDecoder>,
+    places: Vec<usize>,
+    decoder: Option<H264Decoder>,
     sample_idx: usize,
     pending: std::collections::VecDeque<Frame>,
     frame_time: Duration,
@@ -779,26 +806,22 @@ impl PureH264Loop {
         let file_len = data.len();
         let track = Mp4Track::parse(&data)?;
         drop(data);
-        let cfg = parse_avcc_config(&track.avcc).ok()?;
-        let length_size = cfg.length_size;
+        let places = shown_places(&track.samples);
+        let decoder = Some(H264Decoder::open(&track.avcc)?);
         let frame_time = track.frame_duration(None);
         let file = std::fs::File::open(path).ok();
-        let mut me = Self {
+        Some(Self {
             path: path.to_path_buf(),
             file,
             file_len,
             sample_buf: Vec::new(),
             track,
-            length_size,
-            decoder: None,
+            places,
+            decoder,
             sample_idx: 0,
             pending: std::collections::VecDeque::new(),
             frame_time,
-        };
-        if !me.restart() {
-            return None;
-        }
-        Some(me)
+        })
     }
 
     pub(crate) fn frame_time(&self) -> Duration {
@@ -815,72 +838,49 @@ impl PureH264Loop {
         self.sample_idx = 0;
     }
 
-    // resets to frame zero so the clip loops cleanly with no gap
-    fn restart(&mut self) -> bool {
-        let Ok(cfg) = parse_avcc_config(&self.track.avcc) else { return false };
-        let mut decoder = OrderedDecoder::with_max_depth(H264_REORDER_DEPTH);
-        for nal in &cfg.sps_nals {
-            let _ = decoder.decode_nal(nal);
-        }
-        for nal in &cfg.pps_nals {
-            let _ = decoder.decode_nal(nal);
-        }
-        self.decoder = Some(decoder);
-        self.sample_idx = 0;
-        true
-    }
-
     // decodes the next display order frame, wrapping around to the start when the clip finishes
     pub(crate) fn next_frame(&mut self) -> Option<Frame> {
-        if let Some(frame) = self.pending.pop_front() {
-            return Some(frame);
-        }
-        if self.decoder.is_none() && !self.restart() {
-            return None;
+        if self.decoder.is_none() {
+            self.decoder = H264Decoder::open(&self.track.avcc);
         }
         if self.file.is_none() {
             self.file = std::fs::File::open(&self.path).ok();
         }
-        let mut wraps = 0u8;
-        while wraps < 2 {
-            while self.sample_idx < self.track.samples.len() {
-                let s = self.track.samples[self.sample_idx];
-                self.sample_idx += 1;
-                let end = s.offset.saturating_add(s.size);
-                if s.size == 0 || end > self.file_len {
-                    continue;
+        // a clip that begins again this many times without a frame to show has nothing to play
+        let mut fresh_starts = 0;
+        while self.pending.is_empty() && fresh_starts < 4 {
+            if self.sample_idx < self.track.samples.len() {
+                if !self.decode_sample()? {
+                    self.sample_idx = 0;
+                    fresh_starts += 1;
                 }
-                if self.sample_buf.len() < s.size {
-                    self.sample_buf.resize(s.size, 0);
-                }
-                let Some(file) = self.file.as_mut() else { return None };
-                if file.seek(SeekFrom::Start(s.offset as u64)).is_err() || file.read_exact(&mut self.sample_buf[..s.size]).is_err() {
-                    continue;
-                }
-                let nals = parse_avcc(&self.sample_buf[..s.size], self.length_size);
-                if let Some(dec) = self.decoder.as_mut() {
-                    for nal in &nals {
-                        if let Ok(frames) = dec.decode_nal(nal) {
-                            self.pending.extend(frames);
-                        }
-                    }
-                }
-                if let Some(frame) = self.pending.pop_front() {
-                    return Some(frame);
-                }
-            }
-            if let Some(dec) = self.decoder.as_mut() {
-                self.pending.extend(dec.flush());
-            }
-            if !self.restart() {
-                return None;
-            }
-            wraps += 1;
-            if let Some(frame) = self.pending.pop_front() {
-                return Some(frame);
+            } else {
+                self.decoder.as_mut()?.finish_lap(&mut self.pending);
+                self.sample_idx = 0;
+                fresh_starts += 1;
             }
         }
-        None
+        self.pending.pop_front()
+    }
+
+    // reads and decodes one sample, saying false when the clip has to start over
+    fn decode_sample(&mut self) -> Option<bool> {
+        let (sample, place) = (self.track.samples[self.sample_idx], self.places[self.sample_idx]);
+        let decoder = self.decoder.as_mut()?;
+        if self.sample_idx == 0 {
+            decoder.begin_run();
+        }
+        self.sample_idx += 1;
+        if self.sample_buf.len() < sample.size && sample.size <= self.file_len {
+            self.sample_buf.resize(sample.size, 0);
+        }
+        let is_inside = sample.size > 0 && sample.offset.saturating_add(sample.size) <= self.file_len;
+        let file = self.file.as_mut()?;
+        if !is_inside || file.seek(SeekFrom::Start(sample.offset as u64)).is_err() || file.read_exact(&mut self.sample_buf[..sample.size]).is_err() {
+            decoder.skip(place, &mut self.pending);
+            return Some(true);
+        }
+        Some(decoder.decode(&self.sample_buf[..sample.size], place, &mut self.pending))
     }
 }
 
@@ -949,6 +949,9 @@ impl YuvScaler {
         let ch = frame.chroma_height() as usize;
         let yuv422 = matches!(frame.chroma_format, ChromaFormat::Yuv422);
         let ten_bit = frame.bit_depth > 8;
+        if (sw, sh) == (dw, dh) && !ten_bit {
+            return convert_same_size(frame, out);
+        }
         self.prepare(sw, sh, dw, dh, cw, ch, yuv422);
 
         let y_plane = &frame.y;
@@ -1005,6 +1008,29 @@ impl YuvScaler {
                     out[o + 2] = b;
                     out[o + 3] = 255;
                 }
+            }
+        }
+    }
+}
+
+// a frame that already has the right size skips the blending between pixels, which is most of the work
+fn convert_same_size(frame: &Frame, out: &mut [u8]) {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let (cw, ch) = (frame.chroma_width() as usize, frame.chroma_height() as usize);
+    let halved_rows = !matches!(frame.chroma_format, ChromaFormat::Yuv422);
+    for (y, row) in out.chunks_exact_mut(w * 4).take(h).enumerate() {
+        let cy = if halved_rows { y >> 1 } else { y }.min(ch - 1);
+        let luma = &frame.y[y * w..(y + 1) * w];
+        let (blue, red) = (&frame.u[cy * cw..(cy + 1) * cw], &frame.v[cy * cw..(cy + 1) * cw]);
+        for (((pixels, lumas), &u), &v) in row.chunks_mut(8).zip(luma.chunks(2)).zip(blue).zip(red) {
+            let (cb, cr) = (u as i32 - 128, v as i32 - 128);
+            let (r, g, b) = (459 * cr + 128, -55 * cb - 136 * cr + 128, 541 * cb + 128);
+            for (pixel, &l) in pixels.chunks_exact_mut(4).zip(lumas) {
+                let c = 298 * (l as i32 - 16);
+                pixel[0] = ((c + r) >> 8).clamp(0, 255) as u8;
+                pixel[1] = ((c + g) >> 8).clamp(0, 255) as u8;
+                pixel[2] = ((c + b) >> 8).clamp(0, 255) as u8;
+                pixel[3] = 255;
             }
         }
     }
@@ -1147,6 +1173,15 @@ pub struct VideoEdgeColors {
 const EDGE_BAND: f32 = 0.12;
 const EDGE_SAMPLE_INTERVAL: Duration = Duration::from_millis(300);
 
+// the blurred background is made from the whole frame shrunk to this along its longer side
+const WHOLE_FRAME_SIDE: u32 = 256;
+
+fn whole_frame_size(w: u32, h: u32) -> (u32, u32) {
+    let longest = w.max(h).max(1);
+    let shrink = |side: u32| (side * WHOLE_FRAME_SIDE / longest).max(1);
+    (shrink(w), shrink(h))
+}
+
 // samples left, right and bottom edge colors from an rgba frame, skipping symmetric black letterbox or pillarbox bars
 pub(crate) fn sample_edge_colors(rgba: &[u8], width: u32, height: u32) -> VideoEdgeColors {
     let fallback = VideoEdgeColors { left: [0.08; 3], right: [0.08; 3], bottom: [0.08; 3] };
@@ -1243,6 +1278,8 @@ pub struct YoutubeVideoPlayer {
     clock_ms: Arc<AtomicU64>,
     latest: Arc<Mutex<FrameSlot>>,
     latest_edges: Arc<Mutex<Option<VideoEdgeColors>>>,
+    background: Arc<LiveBackdrop>,
+    bg_texture: Option<ImageId>,
     texture: Option<ImageId>,
 }
 
@@ -1250,12 +1287,14 @@ impl YoutubeVideoPlayer {
     pub fn start(song_id: String, stream: VideoStreamInfo, high_quality: bool, wake: Wake) -> Self {
         let side = if high_quality { crate::canvas::FRAME_SIZE_HQ } else { crate::canvas::FRAME_SIZE_LQ };
         let stop = Arc::new(AtomicBool::new(false));
-        let visible = Arc::new(AtomicBool::new(true));
+        let visible = Arc::new(AtomicBool::new(false));
         let hibernate_now = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let clock_ms = Arc::new(AtomicU64::new(0));
         let latest = Arc::new(Mutex::new(FrameSlot::default()));
         let latest_edges: Arc<Mutex<Option<VideoEdgeColors>>> = Arc::new(Mutex::new(None));
+        let background = Arc::new(LiveBackdrop::default());
+        let backdrop = background.clone();
         let (stop_bg, vis_bg, hib_bg, paused_bg, clk_bg, frames, edges) = (
             stop.clone(),
             visible.clone(),
@@ -1266,7 +1305,7 @@ impl YoutubeVideoPlayer {
             latest_edges.clone(),
         );
         let _ = std::thread::Builder::new().name("mochy-yt-video".into()).spawn(move || {
-            run_yt_video(stream, side, side, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
+            run_yt_video(stream, side, side, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &backdrop, &wake);
         });
         Self {
             song_id,
@@ -1279,6 +1318,8 @@ impl YoutubeVideoPlayer {
             clock_ms,
             latest,
             latest_edges,
+            background,
+            bg_texture: None,
             texture: None,
         }
     }
@@ -1299,20 +1340,21 @@ impl YoutubeVideoPlayer {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
+    pub fn set_background(&self, on: bool) {
+        self.background.enable(on);
+    }
+
     pub fn upload(&mut self, gpu: &Gpu, renderer: &mut Renderer) -> Option<ImageId> {
-        let frame = self.latest.lock().ok().and_then(|mut s| s.take_ready());
-        if let Some(rgba) = frame {
-            match self.texture {
-                Some(id) => {
-                    renderer.update_image_premul(gpu, id, self.width, self.height, &rgba);
-                }
-                None => self.texture = Some(renderer.upload_image_premul(gpu, self.width, self.height, &rgba)),
-            }
-            if let Ok(mut s) = self.latest.lock() {
-                s.recycle(rgba);
-            }
-        }
-        self.texture
+        self.background.upload(gpu, renderer, &mut self.bg_texture);
+        FrameSlot::upload(&self.latest, gpu, renderer, &mut self.texture, self.width, self.height)
+    }
+
+    pub fn background_image(&self) -> Option<ImageId> {
+        self.bg_texture
+    }
+
+    pub fn background_aspect(&self) -> f32 {
+        self.background.aspect()
     }
 
     pub fn take_edges(&self) -> Option<VideoEdgeColors> {
@@ -1323,6 +1365,11 @@ impl YoutubeVideoPlayer {
     pub fn release_gpu(&mut self, renderer: &mut Renderer) {
         self.visible.store(false, Ordering::Relaxed);
         self.hibernate_now.store(true, Ordering::Relaxed);
+        self.background.enable(false);
+        self.background.clear();
+        if let Some(id) = self.bg_texture.take() {
+            renderer.remove_image(id);
+        }
         if let Some(id) = self.texture.take() {
             renderer.remove_image(id);
         }
@@ -1337,15 +1384,12 @@ impl YoutubeVideoPlayer {
         if let Ok(mut s) = self.latest.lock() {
             s.clear();
         }
-        self.texture.take().into_iter().collect()
+        self.background.clear();
+        self.texture.take().into_iter().chain(self.bg_texture.take()).collect()
     }
 
     pub fn dispose(mut self, renderer: &mut Renderer) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Ok(mut s) = self.latest.lock() {
-            s.clear();
-        }
-        if let Some(id) = self.texture.take() {
+        for id in self.stop_and_take_textures() {
             renderer.remove_image(id);
         }
     }
@@ -1369,6 +1413,7 @@ fn run_yt_video(
     clock_ms: &AtomicU64,
     frames: &Mutex<FrameSlot>,
     edges: &Mutex<Option<VideoEdgeColors>>,
+    backdrop: &LiveBackdrop,
     wake: &Wake,
 ) {
     let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else { return };
@@ -1379,27 +1424,16 @@ fn run_yt_video(
     let Some(init) = parse_moov_init(&init_bytes) else { return };
     let Some(idx_bytes) = rt.block_on(fetch_yt_range(http, &stream, idx_r.0, idx_r.1)) else { return };
     let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else { return };
-    let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else { return };
-    let length_size = avcc_cfg.length_size;
-
-    let make_decoder = || {
-        let mut dec = OrderedDecoder::with_max_depth(H264_REORDER_DEPTH);
-        for nal in &avcc_cfg.sps_nals {
-            let _ = dec.decode_nal(nal);
-        }
-        for nal in &avcc_cfg.pps_nals {
-            let _ = dec.decode_nal(nal);
-        }
-        dec
-    };
-
     let frame_bytes = (width * height * 4) as usize;
-    let mut decoder: Option<OrderedDecoder> = Some(make_decoder());
+    let mut decoder: Option<H264Decoder> = None;
     let mut pending: VecDeque<Frame> = VecDeque::new();
     let mut scaler = YuvScaler::default();
     let mut buf = vec![0u8; frame_bytes];
     let mut last_seg: Option<usize> = None;
     let mut last_edge_sample: Option<Instant> = None;
+    let mut blur = SoftBlur::default();
+    let mut whole_scaler = YuvScaler::default();
+    let mut whole: Vec<u8> = Vec::new();
     let mut hidden_since: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
@@ -1414,6 +1448,8 @@ fn run_yt_video(
                     buf = Vec::new();
                 }
                 scaler = YuvScaler::default();
+                backdrop.clear();
+                blur = SoftBlur::default();
                 if let Ok(mut slot) = frames.lock() {
                     slot.clear();
                 }
@@ -1433,8 +1469,14 @@ fn run_yt_video(
         };
         let jumped = last_seg.is_none_or(|p| seg_idx != p + 1);
         if jumped || decoder.is_none() {
-            decoder = Some(make_decoder());
             pending.clear();
+            match &mut decoder {
+                Some(dec) => dec.start_over(),
+                None => decoder = H264Decoder::open(&init.avcc),
+            }
+            if decoder.is_none() {
+                return;
+            }
         }
         let Some(frag_bytes) = rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end)) else {
             std::thread::sleep(Duration::from_millis(300));
@@ -1448,8 +1490,12 @@ fn run_yt_video(
         let fallback_dt = (seg.dur_secs / samples.len() as f64).clamp(0.015, 0.1);
         let mut pts = seg.pts_secs;
         let mut seeked_away = false;
+        let places = shown_places(&samples);
+        if let Some(dec) = decoder.as_mut() {
+            dec.begin_run();
+        }
 
-        for s in samples {
+        for (s, place) in samples.into_iter().zip(places) {
             if stop.load(Ordering::Relaxed) {
                 return;
             }
@@ -1464,6 +1510,8 @@ fn run_yt_video(
                         buf = Vec::new();
                     }
                     scaler = YuvScaler::default();
+                    backdrop.clear();
+                    blur = SoftBlur::default();
                     if let Ok(mut slot) = frames.lock() {
                         slot.clear();
                     }
@@ -1482,14 +1530,16 @@ fn run_yt_video(
                 fallback_dt
             };
             let end = s.offset.saturating_add(s.size);
-            if end <= frag_bytes.len() {
-                let nals = parse_avcc(&frag_bytes[s.offset..end], length_size);
-                if let Some(dec) = decoder.as_mut() {
-                    for nal in &nals {
-                        if let Ok(decoded) = dec.decode_nal(nal) {
-                            pending.extend(decoded);
-                        }
+            if let Some(dec) = decoder.as_mut() {
+                match frag_bytes.get(s.offset..end) {
+                    Some(sample) if !dec.decode(sample, place, &mut pending) => {
+                        // the piece starts on a keyframe, so it's played again from there
+                        last_seg = None;
+                        seeked_away = true;
+                        break;
                     }
+                    Some(_) => {}
+                    None => dec.skip(place, &mut pending),
                 }
             }
             while let Some(frame) = pending.pop_front() {
@@ -1504,7 +1554,13 @@ fn run_yt_video(
                         buf.resize(frame_bytes, 0);
                     }
                     scaler.convert(&frame, width, height, &mut buf);
-                    if last_edge_sample.is_none_or(|t| t.elapsed() >= EDGE_SAMPLE_INTERVAL) {
+                    // the background shows the whole video rather than the square cover, and its edge colours stand in when that's switched off
+                    if backdrop.is_enabled() {
+                        let (ww, wh) = whole_frame_size(frame.width, frame.height);
+                        whole.resize((ww * wh * 4) as usize, 0);
+                        whole_scaler.convert(&frame, ww, wh, &mut whole);
+                        blur.publish(backdrop, &whole, ww, wh);
+                    } else if last_edge_sample.is_none_or(|t| t.elapsed() >= EDGE_SAMPLE_INTERVAL) {
                         last_edge_sample = Some(Instant::now());
                         if let Ok(mut slot) = edges.lock() {
                             *slot = Some(sample_edge_colors(&buf, width, height));
@@ -1619,6 +1675,31 @@ mod tests {
         let mut rgba = vec![0u8; 4 * 4 * 4];
         yuv_to_rgba_cover(&frame, 4, 4, &mut rgba);
         assert!(rgba.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn same_size_frames_keep_their_exact_colours() {
+        let (w, h) = (6usize, 4usize);
+        let frame = Frame {
+            width: w as u32,
+            height: h as u32,
+            y: (0..w * h).map(|i| (i * 10) as u8).collect(),
+            u: (0..w * h / 4).map(|i| (i * 40) as u8).collect(),
+            v: (0..w * h / 4).map(|i| 255 - (i * 40) as u8).collect(),
+            pic_order_cnt: 0,
+            chroma_format: ChromaFormat::Yuv420,
+            bit_depth: 8,
+        };
+        let mut rgba = vec![0u8; w * h * 4];
+        yuv_to_rgba_cover(&frame, w as u32, h as u32, &mut rgba);
+        for y in 0..h {
+            for x in 0..w {
+                let chroma = (y / 2) * (w / 2) + x / 2;
+                let (c, cb, cr) = (298 * (frame.y[y * w + x] as i32 - 16), frame.u[chroma] as i32 - 128, frame.v[chroma] as i32 - 128);
+                let wanted = [c + 459 * cr, c - 55 * cb - 136 * cr, c + 541 * cb].map(|v| ((v + 128) >> 8).clamp(0, 255) as u8);
+                assert_eq!(rgba[(y * w + x) * 4..][..4], [wanted[0], wanted[1], wanted[2], 255]);
+            }
+        }
     }
 
     #[test]
