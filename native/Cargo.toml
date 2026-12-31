@@ -1,6 +1,6 @@
 [package]
 name = "mochy-native"
-version = "2.0.0"
+version = "2.1.0"
 description = "Mochy Music, drawn natively on the gpu instead of in a webview"
 authors = ["Mochy"]
 edition = "2021"
